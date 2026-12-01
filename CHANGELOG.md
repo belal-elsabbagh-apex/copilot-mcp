@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-01
+
+### Fixed
+
+- **Session cache no longer drops renewable sessions.** A cache rewrite dropped every entry whose access token had
+  expired, even when its `refreshToken` cookie was still live, so an unrelated login wiped a session other readers
+  (copilot-power-tools) could still renew without a password. An entry is now dropped only once both have expired.
+
 ## [3.3.0] - 2026-11-25
 
 ### Added
