@@ -62,7 +62,7 @@ func readDisk() diskCache {
 }
 
 // writeDisk re-reads and merges before writing (two host processes share the file; a sibling's
-// entry must not be clobbered), and drops expired entries. No torn file, no shared temp name: write
+// entry must not be clobbered), and drops dead entries. No torn file, no shared temp name: write
 // to a unique temp file in the same dir (0600), then rename. Best-effort — a cache that can't be
 // persisted must not fail a login that succeeded, so errors are logged, not returned.
 func writeDisk(key string, entry cachedSession) {
@@ -73,7 +73,7 @@ func writeDisk(key string, entry cachedSession) {
 	sessions := map[string]cachedSession{}
 	nowMs := float64(time.Now().UnixMilli())
 	for k, v := range readDisk().Sessions {
-		if v.ExpiresAt > nowMs {
+		if renewableUntil(v) > nowMs {
 			sessions[k] = v
 		}
 	}
@@ -86,6 +86,18 @@ func writeDisk(key string, entry cachedSession) {
 	if err := memo.WriteAtomic(filepath.Dir(path), filepath.Base(path), data); err != nil {
 		slog.Warn("session cache: write failed", "path", path, "err", err)
 	}
+}
+
+// renewableUntil is when an entry stops being useful: its access token's expiry, or its refresh
+// token's when later. Other readers (copilot-power-tools) renew an expired access token from the
+// refresh cookie; pruning on access expiry alone deleted a prod session that was still renewable
+// for 24h (2026-12-01, wiped by an unrelated pre_prod login).
+func renewableUntil(e cachedSession) float64 {
+	refresh, ok := TokenExpiry(e.Cookies["refreshToken"])
+	if !ok {
+		return e.ExpiresAt
+	}
+	return max(e.ExpiresAt, refresh)
 }
 
 // cacheGet serves a fresh entry from memory, else from disk (promoting it to memory).

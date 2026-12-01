@@ -474,7 +474,9 @@ func TestDiskWriteMergesSiblingEntriesAndDropsExpiredOnes(t *testing.T) {
 	setup(t, nil)
 	sib := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{}, ExpiresAt: float64(time.Now().Add(day).UnixMilli())}
 	old := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{}, ExpiresAt: float64(time.Now().Add(-day).UnixMilli())}
-	if err := memo.WriteAtomic(filepath.Dir(cachePath()), filepath.Base(cachePath()), mustJSON(t, diskCache{Version: 1, Sessions: map[string]cachedSession{"sibling": sib, "stale": old}})); err != nil {
+	liveRefresh := jwt(map[string]any{"timestamp": time.Now().Add(day).UnixMilli()})
+	renewable := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{"refreshToken": liveRefresh}, ExpiresAt: float64(time.Now().Add(-time.Hour).UnixMilli())}
+	if err := memo.WriteAtomic(filepath.Dir(cachePath()), filepath.Base(cachePath()), mustJSON(t, diskCache{Version: 1, Sessions: map[string]cachedSession{"sibling": sib, "stale": old, "renewable": renewable}})); err != nil {
 		t.Fatal(err)
 	}
 	mustConnect(t, config.PreProd, "ossm")
@@ -484,6 +486,9 @@ func TestDiskWriteMergesSiblingEntriesAndDropsExpiredOnes(t *testing.T) {
 	}
 	if _, ok := d.Sessions["stale"]; ok {
 		t.Error("an expired entry survived the rewrite")
+	}
+	if _, ok := d.Sessions["renewable"]; !ok {
+		t.Error("an entry with an expired access token but a live refresh token was dropped")
 	}
 }
 
