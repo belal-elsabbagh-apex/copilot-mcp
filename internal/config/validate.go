@@ -135,7 +135,7 @@ func (c *checker) envStrings(path []string, m map[string]any, key string, min1 b
 	}
 }
 
-func (c *checker) creds(path []string, m map[string]any, key string, required bool) {
+func (c *checker) creds(path []string, m map[string]any, key string, required, needPassword bool) {
 	o, ok := c.obj(path, m, key, required)
 	if !ok {
 		return
@@ -143,7 +143,7 @@ func (c *checker) creds(path []string, m map[string]any, key string, required bo
 	p := sub(path, key)
 	c.str(p, o, "be", strRule{required: true, min1: true, minMsg: "be (batch BE base URL) is required"})
 	c.str(p, o, "email", strRule{required: true, min1: true, minMsg: "email is required"})
-	c.str(p, o, "password", strRule{required: true, min1: true, minMsg: "password is required"})
+	c.str(p, o, "password", strRule{required: needPassword, min1: true, minMsg: "password is required"})
 	c.str(p, o, "fe", strRule{})
 }
 
@@ -175,14 +175,16 @@ func (c *checker) copilot(root map[string]any) {
 	p := []string{"copilot"}
 	if sup, ok := c.obj(p, o, "support", false); ok {
 		for _, env := range Envs {
-			c.creds(sub(p, "support"), sup, string(env), false)
+			// SSO-only supporters have no password, so it is optional here.
+			c.creds(sub(p, "support"), sup, string(env), false, false)
 			if envObj, ok := sup[string(env)].(map[string]any); ok { // shape already reported by creds
 				c.str(sub(sub(p, "support"), string(env)), envObj, "totpSecret", strRule{min1: true})
+				c.str(sub(sub(p, "support"), string(env)), envObj, "ssoSlug", strRule{min1: true})
 			}
 		}
 	}
-	c.creds(p, o, "prod", false)
-	c.creds(p, o, "pre_prod", false)
+	c.creds(p, o, "prod", false, true)
+	c.creds(p, o, "pre_prod", false, true)
 	if profiles, ok := c.obj(p, o, "profiles", false); ok {
 		for _, name := range slices.Sorted(maps.Keys(profiles)) {
 			prof, ok := c.obj(sub(p, "profiles"), profiles, name, false)

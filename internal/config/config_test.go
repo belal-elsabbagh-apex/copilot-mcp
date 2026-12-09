@@ -177,6 +177,25 @@ func TestResolveSupportReturnsConfiguredAccount(t *testing.T) {
 	}
 }
 
+func TestSSOOnlySupportAccountNeedsNoPasswordButDirectLoginsStillDo(t *testing.T) {
+	f := fixture()
+	cp := f["copilot"].(map[string]any)
+	cp["support"] = map[string]any{"prod": map[string]any{"be": "https://be.sso.example.com", "email": "sso@example.com", "ssoSlug": "my-slug"}}
+	withConfig(t, f)
+	got := mustAuth(t, "kafri", Prod)
+	if got.Mode != ModeSupport || got.Password != "" || got.Email != "sso@example.com" {
+		t.Errorf("got %+v, want support mode without a password", got)
+	}
+	if s, err := ResolveSupport(Prod); err != nil || s.SSOSlug != "my-slug" {
+		t.Errorf("support = %+v, %v", s, err)
+	}
+
+	cp["prod"] = map[string]any{"be": "https://be.prod.example.com", "email": "prod@example.com"}
+	withConfig(t, f)
+	_, err := ResolveAuth("", Prod)
+	wantErr(t, err, "copilot.prod.password: Required")
+}
+
 func TestSessionCacheEnabledHonoursExplicitFalse(t *testing.T) {
 	f := fixture()
 	withConfig(t, f)
