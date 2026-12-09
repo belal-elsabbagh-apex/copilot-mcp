@@ -46,6 +46,7 @@ type beServer struct {
 	reqs    []string
 	bodies  []map[string]any
 	auths   []string // Authorization header per request
+	codes   []string // refreshcode header per request
 	handler func(w http.ResponseWriter, path string)
 }
 
@@ -68,7 +69,7 @@ func (b *beServer) paths() []string {
 
 func (b *beServer) reset() {
 	b.mu.Lock()
-	b.reqs, b.bodies, b.auths = nil, nil, nil
+	b.reqs, b.bodies, b.auths, b.codes = nil, nil, nil, nil
 	b.mu.Unlock()
 }
 
@@ -84,6 +85,7 @@ func setup(t *testing.T, extraCopilot map[string]any) *beServer {
 		b.reqs = append(b.reqs, r.URL.Path)
 		b.bodies = append(b.bodies, body)
 		b.auths = append(b.auths, r.Header.Get("Authorization"))
+		b.codes = append(b.codes, r.Header.Get("refreshcode"))
 		h := b.handler
 		b.mu.Unlock()
 		h(w, r.URL.Path)

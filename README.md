@@ -166,6 +166,26 @@ repo.
 `send-mcp-feedback` (`summary`, optional `kind` = `bug` | `feedback`) turns a report about this server itself into a
 GitHub issue via `build_mcp_issue` and the host's GitHub tooling.
 
+## Signing in (SSO)
+
+Support accounts sign in through Entra SSO, so the password login answers `403 SSO_REQUIRED`. Run once, and again
+whenever a tool reports `SSO session missing or expired`:
+
+```sh
+copilot-mcp login --env prod        # or --env pre_prod; via npx: npx -y <release tgz URL> login --env prod
+```
+
+It opens Chrome on a dedicated profile (on WSL, Windows Chrome with the profile in `%LOCALAPPDATA%\copilot-mcp`;
+elsewhere `google-chrome`/`chromium` from `PATH` with the profile in `~/.cache/copilot-mcp/chrome-profile`;
+`COPILOT_MCP_CHROME` overrides the binary). Sign in to Entra, or let it reuse the profile's Entra session; the command
+reads the session off the web app, closes the browser and caches it where the server (and copilot-power-tools) read it.
+From then on an expired access token is renewed from the refresh token. On SSO clinics both tokens live only for the
+idle window (about 60 min on prod), so the session survives while something (this server or copilot-power-tools) calls
+the BE within that window, up to the session ceiling (12-24 h from `sessionStartedAt`); then run `login` again (a live
+Entra session in the profile makes that silent). `copilot.support.<env>` then needs only
+`be` and `email` (`fe` for pre_prod; optional `ssoSlug`, default `apex-staff` / `jefferson`); `password` is optional.
+Needs `copilot.sessionCache` on (the default).
+
 ## Configuration
 
 The server reads one validated config holding the Copilot BE creds and the UiPath / Apex

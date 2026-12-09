@@ -146,7 +146,7 @@ func ResolveSupport(env Env) (EnvCreds, error) {
 	}
 	support, ok := cfg.Copilot.Support[env]
 	if !ok {
-		return EnvCreds{}, fmt.Errorf("copilot.support.%s is required in the config for support-account (clinicUid) auth — add {be, email, password}", env)
+		return EnvCreds{}, fmt.Errorf("copilot.support.%s is required in the config for support-account (clinicUid) auth — add {be, email}, plus password for password login (SSO-only supporters sign in with `copilot-mcp login`)", env)
 	}
 	return support, nil
 }

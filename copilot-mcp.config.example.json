@@ -3,7 +3,7 @@
   "copilot": {
     "sessionCache": true,
     "support": {
-      "prod": { "be": "https://prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "password": "...", "fe": "https://copilot.apexmedical.ai" }
+      "prod": { "be": "https://prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://copilot.apexmedical.ai", "ssoSlug": "apex-staff" }
     },
     "profiles": {
       "ossm": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "...", "password": "...", "fe": "https://pre-prod-copilot.apexmedicalai.com" } },

@@ -114,6 +114,29 @@ func cacheGet(key string) (cachedSession, bool) {
 	return cachedSession{}, false
 }
 
+// renewable: the access token is not fresh but the refresh token is still live, so
+// GET /physician/refresh can re-mint the pair without a login.
+func renewable(e cachedSession) bool {
+	refresh, ok := TokenExpiry(e.Cookies["refreshToken"])
+	return ok && refresh > float64(time.Now().UnixMilli())
+}
+
+// cacheRenewable serves the newest of the memory and disk entries when its refresh token is live
+// (a sibling process such as copilot-power-tools may have refreshed the session on disk).
+func cacheRenewable(key string) (cachedSession, bool) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	best := mem[key]
+	if d, ok := readDisk().Sessions[key]; ok && d.ExpiresAt > best.ExpiresAt {
+		best = d
+	}
+	if !renewable(best) {
+		return cachedSession{}, false
+	}
+	mem[key] = best
+	return cloneEntry(best), true
+}
+
 func cachePutEntry(key string, e cachedSession) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()

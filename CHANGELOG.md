@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`copilot-mcp login [--env prod|pre_prod]`**: browser SSO sign-in for support accounts (Entra SAML). It drives a
+  dedicated Chrome profile over the DevTools protocol, reads the session from the web app and seeds the support-scope
+  session cache. `copilot.support.<env>.password` is now optional and `ssoSlug` selects the SAML connection.
+- **Session refresh.** An expired access token whose refresh token is still live is renewed with
+  `GET /api/v1/physician/refresh` (header `refreshcode`) before any switch-clinic or password login.
+
+### Changed
+
+- When no live or renewable session exists and there is no password (or the login answers `403 SSO_REQUIRED`), the error
+  is `Copilot <env> SSO session missing or expired: run \`copilot-mcp login --env <env>\``.
+
 ## [3.3.1] - 2026-12-01
 
 ### Fixed

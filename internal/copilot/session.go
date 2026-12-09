@@ -24,8 +24,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -121,6 +123,9 @@ func doLogin(ctx context.Context, be string, env config.Env, email, password, to
 		}
 		return loginResult{}, fmt.Errorf("login failed 429: support login rate-limited (10 logins per 15 minutes) — retry after %ss; do not rotate to another account", reset)
 	}
+	if r.Status == 403 && strings.Contains(r.Text, "SSO_REQUIRED") {
+		return loginResult{}, ssoLoginError(env)
+	}
 	if _, _, mfa := mfaChallenge(r.Data); mfa && r.Status == 403 {
 		return completeMFA(ctx, client, env, r.Data, totpSecret)
 	}
@@ -132,6 +137,51 @@ func doLogin(ctx context.Context, be string, env config.Env, email, password, to
 		return loginResult{}, fmt.Errorf("login succeeded but returned no token")
 	}
 	return loginResult{client, token}, nil
+}
+
+// ssoLoginError is the one actionable answer when no live or renewable SSO session exists.
+func ssoLoginError(env config.Env) error {
+	return fmt.Errorf("Copilot %[1]s SSO session missing or expired: run `copilot-mcp login --env %[1]s` (via npx: `npx -y https://github.com/belal-elsabbagh-apex/copilot-mcp/releases/latest/download/copilot-mcp.tgz login --env %[1]s`)", env) //nolint:staticcheck // ST1005: starts with the product name
+}
+
+// doRefresh re-mints a session's token pair from its refresh token (header `refreshcode`). Both
+// tokens are re-issued and the old refresh token stays valid, so sibling processes can refresh the
+// same session independently. The result carries old's other cookies.
+func doRefresh(ctx context.Context, be string, env config.Env, old map[string]string) (loginResult, error) {
+	client := newHTTPClient(be, env, nil)
+	r, err := client.Req(ctx, "GET", "/api/v1/physician/refresh", ReqBody{Header: map[string]string{"refreshcode": old["refreshToken"]}})
+	if err != nil {
+		return loginResult{}, err
+	}
+	if r.Status >= 400 {
+		return loginResult{}, fmt.Errorf("refresh failed %d: %s", r.Status, shared.SliceUTF16(r.Text, 300))
+	}
+	token, _ := shared.StringProp(r.Data, "token")
+	if token == "" {
+		return loginResult{}, fmt.Errorf("refresh succeeded but returned no token")
+	}
+	cookies := maps.Clone(old)
+	maps.Copy(cookies, client.cookies())
+	cookies["token"] = token
+	if refreshToken, _ := shared.StringProp(r.Data, "refreshToken"); refreshToken != "" {
+		cookies["refreshToken"] = refreshToken
+	}
+	return loginResult{newHTTPClient(be, env, cookies), token}, nil
+}
+
+// renewSession renews key's cached session from its live refresh token. ok=false (a failed refresh
+// is logged) sends the caller to its next fallback; the caller validates and caches the result.
+func renewSession(ctx context.Context, env config.Env, be, key, scope string) (loginResult, bool) {
+	cached, ok := cacheRenewable(key)
+	if !ok || cached.Scope != scope {
+		return loginResult{}, false
+	}
+	lr, err := doRefresh(ctx, be, env, cached.Cookies)
+	if err != nil {
+		slog.Warn("session refresh failed", "env", env, "scope", scope, "err", err)
+		return loginResult{}, false
+	}
+	return lr, true
 }
 
 func doSwitchClinic(ctx context.Context, be string, env config.Env, cookies map[string]string, clinicUID string) (loginResult, error) {
@@ -185,9 +235,12 @@ func connectDirect(ctx context.Context, auth config.EnvAuth, env config.Env) (Se
 	if cached, ok := cacheGet(key); ok {
 		return sessionFromEntry(cached, env, auth.BE, config.ModeDirect, auth.Email, ""), nil
 	}
-	lr, err := doLogin(ctx, auth.BE, env, auth.Email, auth.Password, "")
-	if err != nil {
-		return Session{}, err
+	lr, ok := renewSession(ctx, env, auth.BE, key, "direct")
+	if !ok {
+		var err error
+		if lr, err = doLogin(ctx, auth.BE, env, auth.Email, auth.Password, ""); err != nil {
+			return Session{}, err
+		}
 	}
 	activeClinicID := TokenClinicID(lr.token)
 	cachePut(key, "direct", lr, activeClinicID)
@@ -202,6 +255,13 @@ func supportCookies(ctx context.Context, env config.Env, be, email, password, to
 	cookies, err := shared.SingleFlight(ctx, &flights, key, func(ctx context.Context) (map[string]string, error) {
 		if cached, ok := cacheGet(key); ok {
 			return cached.Cookies, nil
+		}
+		if lr, ok := renewSession(ctx, env, be, key, "support"); ok {
+			cachePut(key, "support", lr, nil)
+			return lr.client.cookies(), nil
+		}
+		if password == "" {
+			return nil, ssoLoginError(env)
 		}
 		lr, err := doLogin(ctx, be, env, email, password, totpSecret)
 		if err != nil {
@@ -221,6 +281,12 @@ func connectSupport(ctx context.Context, auth config.EnvAuth, env config.Env) (S
 	key := SessionKey(env, auth.BE, auth.Email, scope)
 	if cached, ok := cacheGet(key); ok && cached.Scope == scope && sameClinicID(TokenClinicID(cached.Token), cached.ActiveClinicID) {
 		return sessionFromEntry(cached, env, auth.BE, config.ModeSupport, auth.Email, auth.ClinicUID), nil
+	}
+	if lr, ok := renewSession(ctx, env, auth.BE, key, scope); ok {
+		if id := TokenClinicID(lr.token); id != nil {
+			cachePut(key, scope, lr, id)
+			return Session{Client: lr.client, Env: env, Mode: config.ModeSupport, Email: auth.Email, ClinicUID: auth.ClinicUID, ActiveClinicID: id, Token: lr.token}, nil
+		}
 	}
 	cookies, err := supportCookies(ctx, env, auth.BE, auth.Email, auth.Password, auth.TOTPSecret)
 	if err != nil {

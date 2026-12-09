@@ -21,6 +21,9 @@ type EnvCreds struct {
 	// TOTPSecret is the support account's base32 authenticator secret (copilot.support.<env>.totpSecret),
 	// used only when the BE demands MFA at login. Not read for direct accounts.
 	TOTPSecret string `json:"totpSecret,omitempty"`
+	// SSOSlug is the Entra SAML connection slug `copilot-mcp login` authorizes against (support
+	// accounts only); empty = the env default (prod apex-staff, pre_prod jefferson).
+	SSOSlug string `json:"ssoSlug,omitempty"`
 }
 
 // ProfileEnv is one env of one profile: EITHER a clinic pointer (support-account auth) OR a
