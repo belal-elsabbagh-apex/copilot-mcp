@@ -5,8 +5,8 @@ go 1.27.0
 require (
 	github.com/coder/websocket v1.8.16
 	github.com/google/jsonschema-go v0.4.3
-	github.com/modelcontextprotocol/go-sdk v1.8.0
-	golang.org/x/sync v0.20.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
+	golang.org/x/sync v0.25.0
 )
 
 require (
