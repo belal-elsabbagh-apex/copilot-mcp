@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-09
+
 ### Added
 
 - **`copilot-mcp login [--env prod|pre_prod]`**: browser SSO sign-in for support accounts (Entra SAML). It drives a

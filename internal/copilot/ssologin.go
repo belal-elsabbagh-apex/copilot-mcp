@@ -165,14 +165,14 @@ func SSOLogin(ctx context.Context, env config.Env, progress io.Writer) (SSOLogin
 	}
 
 	notBefore := time.Now().Add(-ssoIatSlack)
-	fmt.Fprintf(progress, "opening %s\n", authorizeURL)
+	_, _ = fmt.Fprintf(progress, "opening %s\n", authorizeURL) // progress is best effort
 	base, err := launchChrome(ctx, authorizeURL)
 	if err != nil {
 		return SSOLoginInfo{}, err
 	}
 	defer closeBrowser(base)
 
-	fmt.Fprintln(progress, "waiting for sign-in...")
+	_, _ = fmt.Fprintln(progress, "waiting for sign-in...")
 	ctx, cancel := context.WithTimeout(ctx, ssoTimeout)
 	defer cancel()
 	s, err := pollSession(ctx, base, feOrigin, notBefore)
