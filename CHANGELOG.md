@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Order-filter parity with the Copilot web app** (`search_orders`, `get_order_category_stats`): new `urgency`,
+  `affiliate` (affiliate uids or names; the BE unions it with `referredTo`), `pending` (`auth`/`time`) and
+  `referredToSources` (`internal`/`external`, the FE's "Service location") filters.
+- `get_order_filter_options` also returns `orderTypes`, `urgencies` and each facility's `affiliates`
+  (`name`, `affiliateUid`), and lists `N/A` among `locations`.
+
+### Changed
+
+- **Orders with no location now match only `locations: ["N/A"]`**, the value the FE appends; they no longer match
+  every location filter (BE behaviour change). `N/A` is accepted by the location resolver.
+- `orderType` and `urgency` are resolved against the account's lists (`GET /orders/types`, `GET /orders/urgency`)
+  like insurances, so an unknown order type is an error instead of the BE's silent 0.
+- `authStatus` accepts `pending`; `pending` and `referredToSources` are schema enums. Schema text now says `mrn` is
+  an exact match, `search` is a patient-name substring, and dates are `MM-DD-YYYY` (ISO is rejected).
+
 ## [3.4.0] - 2026-12-09
 
 ### Added

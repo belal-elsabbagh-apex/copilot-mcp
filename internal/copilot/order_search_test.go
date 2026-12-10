@@ -42,6 +42,17 @@ func TestBuildFilterDimensionsJSONEncodesArraysAndOmitsEmptyOnes(t *testing.T) {
 	}
 }
 
+func TestBuildFilterDimensionsSendsTheFEOnlyFilters(t *testing.T) {
+	got := asJSON(t, BuildFilterDimensions(OrderFilterDimensions{
+		Urgency: []string{"Urgent"}, Affiliate: []string{"aff-1"}, Pending: []string{"auth", "time"}, ReferredToSources: []string{"internal"},
+	}))
+	for _, want := range []string{`"urgency":"[\"Urgent\"]"`, `"affiliate":"[\"aff-1\"]"`, `"pending":"[\"auth\",\"time\"]"`, `"referredToSources":"[\"internal\"]"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s lacks %s", got, want)
+		}
+	}
+}
+
 func TestBuildFilterDimensionsSendsExplicitFalseButOmitsUnsetBools(t *testing.T) {
 	no, yes := false, true
 	got := asJSON(t, BuildFilterDimensions(OrderFilterDimensions{MRN: "12345", HasAuthScreenshot: &yes, SendFax: &no}))

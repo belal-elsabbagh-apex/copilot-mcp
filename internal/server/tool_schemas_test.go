@@ -244,3 +244,60 @@ func TestOnlyTheCachedReadToolsTakeAnOptionalBooleanRefresh(t *testing.T) {
 		}
 	}
 }
+
+// The BE answers an unknown authStatus with a silent 0 and the rest with a 400, so the schema
+// rejects them before any call; the FE-only filters must reach the domain input.
+func TestOrderFilterSchemasRejectUnknownEnumsAndMapEveryFilter(t *testing.T) {
+	schemas := toolSchemas(t)
+	base := m{"env": "prod", "profile": "chccc"}
+	with := func(k string, v []string) m {
+		out := m{k: v}
+		for bk, bv := range base {
+			out[bk] = bv
+		}
+		return out
+	}
+	cases := map[string]struct{ valid, invalid []string }{
+		"authStatus":        {[]string{"approved", "pending", "denied by Service Provider"}, []string{"aproved"}},
+		"authRequired":      {[]string{"Yes", "Skip"}, []string{"maybe"}},
+		"uploadStatusAuth":  {[]string{"in_progress"}, []string{"done"}},
+		"uploadStatusFax":   {[]string{"failed"}, []string{"done"}},
+		"pending":           {[]string{"auth", "time"}, []string{"fax"}},
+		"referredToSources": {[]string{"internal", "external"}, []string{"both"}},
+	}
+	for _, tool := range []string{"search_orders", "get_order_category_stats"} {
+		for k, c := range cases {
+			if !accepts(t, schemas[tool], with(k, c.valid)) {
+				t.Errorf("%s: %s rejected %v", tool, k, c.valid)
+			}
+			if accepts(t, schemas[tool], with(k, c.invalid)) {
+				t.Errorf("%s: %s accepted %v", tool, k, c.invalid)
+			}
+		}
+	}
+
+	got := orderFilterArgs{Affiliate: []string{"a"}, Urgency: []string{"u"}, Pending: []string{"auth"}, ReferredToSources: []string{"internal"}}.dimensions("")
+	if len(got.Affiliate) != 1 || len(got.Urgency) != 1 || len(got.Pending) != 1 || len(got.ReferredToSources) != 1 {
+		t.Errorf("dimensions dropped a filter: %+v", got)
+	}
+}
+
+func TestLocationsSchemaSaysNullLocationsMatchOnlyNA(t *testing.T) {
+	for _, tool := range registeredTools(t) {
+		if tool.Name != "search_orders" && tool.Name != "get_order_category_stats" {
+			continue
+		}
+		b, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s jsonschema.Schema
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		desc := s.Properties["locations"].Description
+		if strings.Contains(desc, "match any location") || !strings.Contains(desc, "'N/A'") {
+			t.Errorf("%s locations description is stale: %s", tool.Name, desc)
+		}
+	}
+}

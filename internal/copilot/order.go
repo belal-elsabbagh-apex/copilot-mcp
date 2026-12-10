@@ -114,6 +114,10 @@ type FilterDimensions struct {
 	Insurances        string `json:"insurances,omitempty"`
 	ReferredTo        string `json:"referredTo,omitempty"`
 	OrderType         string `json:"orderType,omitempty"`
+	Affiliate         string `json:"affiliate,omitempty"`
+	Urgency           string `json:"urgency,omitempty"`
+	Pending           string `json:"pending,omitempty"`
+	ReferredToSources string `json:"referredToSources,omitempty"`
 	AuthRequired      string `json:"authRequired,omitempty"`
 	AuthStatus        string `json:"authStatus,omitempty"`
 	UploadStatusAuth  string `json:"uploadStatusAuth,omitempty"`
