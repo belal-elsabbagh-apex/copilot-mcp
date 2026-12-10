@@ -13,18 +13,26 @@ const (
 	uRegalC = "22222222-2222-2222-2222-222222222222"
 	uRegalD = "33333333-3333-3333-3333-333333333333"
 	uValley = "44444444-4444-4444-4444-444444444444"
+	uDrLee  = "55555555-5555-5555-5555-555555555555"
+	uDrLim  = "66666666-6666-6666-6666-666666666666"
 )
 
-// optionsClient serves the two option routes from synthetic data. "Cardiology" exists under two
-// order types (one speciality; facilities unioned); "Heart Clinic" is under both.
+// optionsClient serves the option routes from synthetic data, the way the BE shapes them. "Cardiology"
+// exists under two order types (one speciality; facilities unioned); "Heart Clinic" is under both and
+// has two affiliates.
 func optionsClient() *fakeClient {
-	fac := func(name, uid string) map[string]any { return map[string]any{"name": name, "referredFacilityUid": uid} }
+	fac := func(name, uid string, affs ...any) map[string]any {
+		return map[string]any{"name": name, "referredFacilityUid": uid, "affiliates": affs}
+	}
+	aff := func(name, uid string) map[string]any {
+		return map[string]any{"name": name, "affiliateUid": uid, "NPI": "1"}
+	}
 	spec := func(name string, facs ...any) map[string]any {
 		return map[string]any{"name": name, "specialityUid": "s-" + name, "referredFacilities": facs}
 	}
 	tree := []any{
 		map[string]any{"name": "Referral", "typeUid": "t1", "specialities": []any{
-			spec("Cardiology", fac("Heart Clinic", uHeart), fac("Regal Cardiology", uRegalC)),
+			spec("Cardiology", fac("Heart Clinic", uHeart, aff("Dr Lee", uDrLee), aff("Dr Lim", uDrLim)), fac("Regal Cardiology", uRegalC)),
 			spec("Dermatology", fac("Regal Derm", uRegalD)),
 		}},
 		map[string]any{"name": "Imaging", "typeUid": "t2", "specialities": []any{
@@ -40,8 +48,13 @@ func optionsClient() *fakeClient {
 			return Response{Status: 200, Data: map[string]any{"locations": []any{"Arbor", "Vallarta", "Womens Health", "San Luis Obispo Casa", "San Luis Obispo Clinic"}}}
 		}
 		data := tree
-		if strings.Contains(c.Path, "authorizationInsuranceNames") {
+		switch {
+		case strings.Contains(c.Path, "authorizationInsuranceNames"):
 			data = insurances
+		case strings.HasSuffix(c.Path, "/orders/urgency"):
+			data = []any{"Routine", "Urgent", "Emergent"}
+		case strings.Contains(c.Path, "/orders/types?"):
+			data = []any{map[string]any{"name": "Consult", "typeUid": "t0"}, map[string]any{"name": "PCP Notes"}, map[string]any{"name": "Referral"}, map[string]any{"name": "Record Request"}}
 		}
 		return Response{Status: 200, Data: map[string]any{"data": data}}
 	}}
@@ -54,6 +67,9 @@ func TestResolveOrderFilters(t *testing.T) {
 		wantLoc   []string
 		wantIns   []string
 		wantRef   []string
+		wantAff   []string
+		wantOT    []string
+		wantUrg   []string
 		wantNotes []string
 		wantErr   string
 		wantCalls int
@@ -68,14 +84,37 @@ func TestResolveOrderFilters(t *testing.T) {
 			wantNotes: []string{"locations: womens → Womens Health", "locations: ARBOR → Arbor"},
 		},
 		{name: "location ambiguous lists candidates", in: OrderFilterDimensions{Locations: []string{"san luis"}}, wantErr: "ambiguous; matches: San Luis Obispo Casa, San Luis Obispo Clinic", wantCalls: 1},
-		{name: "location unknown lists every name", in: OrderFilterDimensions{Locations: []string{"Lompoc"}}, wantErr: "available: Arbor, Vallarta, Womens Health", wantCalls: 1},
+		{name: "location unknown lists every name", in: OrderFilterDimensions{Locations: []string{"Lompoc"}}, wantErr: "available: Arbor, Vallarta, Womens Health, San Luis Obispo Casa, San Luis Obispo Clinic, N/A", wantCalls: 1},
+		{
+			name: "N/A (no location) is accepted though the route does not list it", in: OrderFilterDimensions{Locations: []string{"n/a", "arbor"}},
+			wantLoc: []string{"N/A", "Arbor"}, wantNotes: []string{"locations: n/a → N/A", "locations: arbor → Arbor"}, wantCalls: 1,
+		},
 		{
 			name: "locations then insurances notes, one call each", in: OrderFilterDimensions{Locations: []string{"arbor"}, Insurances: []string{"cencal"}},
 			wantLoc: []string{"Arbor"}, wantIns: []string{"CenCal"}, wantCalls: 2,
 			wantNotes: []string{"locations: arbor → Arbor", "insurances: cencal → CenCal"},
 		},
-		{name: "nothing to resolve", in: OrderFilterDimensions{OrderType: []string{"x"}}},
-		{name: "uids only make no extra calls", in: OrderFilterDimensions{ReferredTo: []string{uHeart}}, wantRef: []string{uHeart}},
+		{name: "nothing to resolve", in: OrderFilterDimensions{Pending: []string{"auth"}, ReferredToSources: []string{"internal"}}},
+		{name: "uids only make no extra calls", in: OrderFilterDimensions{ReferredTo: []string{uHeart}, Affiliate: []string{uDrLee}}, wantRef: []string{uHeart}, wantAff: []string{uDrLee}},
+		{
+			name: "order type resolves against /orders/types", in: OrderFilterDimensions{OrderType: []string{"referral"}},
+			wantOT: []string{"Referral"}, wantNotes: []string{"orderType: referral → Referral"}, wantCalls: 1,
+		},
+		{name: "order type unknown is an error, not a silent zero", in: OrderFilterDimensions{OrderType: []string{"Consultation Referral"}}, wantErr: "available: Consult, PCP Notes, Referral, Record Request", wantCalls: 1},
+		{
+			name: "urgency resolves against /orders/urgency", in: OrderFilterDimensions{Urgency: []string{"urgent"}},
+			wantUrg: []string{"Urgent"}, wantNotes: []string{"urgency: urgent → Urgent"}, wantCalls: 1,
+		},
+		{name: "urgency unknown is an error", in: OrderFilterDimensions{Urgency: []string{"asap"}}, wantErr: "available: Routine, Urgent, Emergent", wantCalls: 1},
+		{
+			name: "affiliate name expands to every containing affiliate uid", in: OrderFilterDimensions{Affiliate: []string{"DR L"}},
+			wantAff: []string{uDrLee, uDrLim}, wantNotes: []string{"affiliate: DR L → 2 affiliates"}, wantCalls: 1,
+		},
+		{
+			name: "affiliate stays apart from referredTo (the BE unions them)", in: OrderFilterDimensions{Affiliate: []string{"lee"}, ReferredTo: []string{uValley}},
+			wantAff: []string{uDrLee}, wantRef: []string{uValley}, wantNotes: []string{"affiliate: lee → 1 affiliates"}, wantCalls: 1,
+		},
+		{name: "affiliate name matches nothing", in: OrderFilterDimensions{Affiliate: []string{"Dr Who"}}, wantErr: "matches no affiliate name", wantCalls: 1},
 		{
 			name: "insurance exact is case-insensitive", in: OrderFilterDimensions{Insurances: []string{"cencal"}},
 			wantIns: []string{"CenCal"}, wantNotes: []string{"insurances: cencal → CenCal"}, wantCalls: 1,
@@ -135,6 +174,12 @@ func TestResolveOrderFilters(t *testing.T) {
 			if !reflect.DeepEqual(got.Insurances, orNil(c.wantIns, c.in.Insurances)) || !reflect.DeepEqual(got.ReferredTo, c.wantRef) {
 				t.Errorf("insurances = %v, referredTo = %v; want %v, %v", got.Insurances, got.ReferredTo, c.wantIns, c.wantRef)
 			}
+			if !reflect.DeepEqual(got.Affiliate, c.wantAff) {
+				t.Errorf("affiliate = %v, want %v", got.Affiliate, c.wantAff)
+			}
+			if !reflect.DeepEqual(got.OrderType, orNil(c.wantOT, c.in.OrderType)) || !reflect.DeepEqual(got.Urgency, orNil(c.wantUrg, c.in.Urgency)) {
+				t.Errorf("orderType = %v, urgency = %v; want %v, %v", got.OrderType, got.Urgency, c.wantOT, c.wantUrg)
+			}
 			if got.Specialities != nil {
 				t.Errorf("Specialities = %v, want consumed", got.Specialities)
 			}
@@ -159,7 +204,7 @@ func TestFetchLocationsReadsThePlainLocationsObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 5 || got[0] != "Arbor" || len(f.paths()) != 1 || f.paths()[0] != "GET /api/v1/orders/locations" {
+	if len(got) != 6 || got[0] != "Arbor" || got[5] != NoLocation || len(f.paths()) != 1 || f.paths()[0] != "GET /api/v1/orders/locations" {
 		t.Errorf("got %v via %v", got, f.paths())
 	}
 }
@@ -169,7 +214,8 @@ func TestFetchSpecialitiesFlattensTheHierarchyWithItsOrderType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[2].OrderType != "Imaging" || got[0].SpecialityUID != "s-Cardiology" || len(got[0].Facilities) != 2 || got[0].Facilities[1].ReferredFacilityUID != uRegalC {
+	if len(got) != 3 || got[2].OrderType != "Imaging" || got[0].SpecialityUID != "s-Cardiology" || len(got[0].Facilities) != 2 || got[0].Facilities[1].ReferredFacilityUID != uRegalC ||
+		len(got[0].Facilities[0].Affiliates) != 2 || got[0].Facilities[0].Affiliates[1] != (AffiliateOption{Name: "Dr Lim", AffiliateUID: uDrLim}) || got[0].Facilities[1].Affiliates == nil {
 		t.Errorf("got %+v", got)
 	}
 }
@@ -182,5 +228,17 @@ func TestFetchSpecialitiesRequestsTheEncodedOrderMode(t *testing.T) {
 	want := "GET /api/v1/orders/types/hierarchy?orderMode=%5B%22orders_only_mode%22%2C%22pcp_notes_mode%22%5D"
 	if len(f.paths()) != 1 || f.paths()[0] != want {
 		t.Errorf("paths = %v, want %s", f.paths(), want)
+	}
+}
+
+func TestFetchOrderTypesRequestsTheEncodedOrderMode(t *testing.T) {
+	f := optionsClient()
+	got, err := FetchOrderTypes(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "GET /api/v1/orders/types?orderMode=%5B%22orders_only_mode%22%2C%22pcp_notes_mode%22%5D"
+	if len(got) != 4 || got[2] != "Referral" || len(f.paths()) != 1 || f.paths()[0] != want {
+		t.Errorf("got %v via %v, want 4 names via %s", got, f.paths(), want)
 	}
 }

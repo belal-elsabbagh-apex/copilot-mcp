@@ -19,14 +19,19 @@ import (
 // Omitting a dimension means "no filter" — matches the FE's own omission semantics (no filter, or
 // "everything selected", both send no param), so an empty array is treated the same as omitted
 // rather than "match nothing". Unset scalars are "" (and omitted); unset bools are nil — an
-// explicit false is sent. Insurances, Specialities and ReferredTo are friendly names until
-// ResolveOrderFilters rewrites them; Specialities has no BE param and never reaches the wire.
+// explicit false is sent. Locations, Insurances, Specialities, ReferredTo, Affiliate, OrderType and
+// Urgency are friendly names until ResolveOrderFilters rewrites them; Specialities has no BE param and
+// never reaches the wire.
 type OrderFilterDimensions struct {
 	Type                 string   `json:"type,omitempty"`
 	Locations            []string `json:"locations,omitempty"`
 	Insurances           []string `json:"insurances,omitempty"`
 	Specialities         []string `json:"specialities,omitempty"`
 	ReferredTo           []string `json:"referredTo,omitempty"`
+	Affiliate            []string `json:"affiliate,omitempty"`
+	Urgency              []string `json:"urgency,omitempty"`
+	Pending              []string `json:"pending,omitempty"`
+	ReferredToSources    []string `json:"referredToSources,omitempty"`
 	OrderType            []string `json:"orderType,omitempty"`
 	AuthRequired         []string `json:"authRequired,omitempty"`
 	AuthStatus           []string `json:"authStatus,omitempty"`
@@ -91,6 +96,10 @@ func BuildFilterDimensions(a OrderFilterDimensions) FilterDimensions {
 		Locations:         encodeList(a.Locations),
 		Insurances:        encodeList(a.Insurances),
 		ReferredTo:        encodeList(a.ReferredTo),
+		Affiliate:         encodeList(a.Affiliate),
+		Urgency:           encodeList(a.Urgency),
+		Pending:           encodeList(a.Pending),
+		ReferredToSources: encodeList(a.ReferredToSources),
 		OrderType:         encodeList(a.OrderType),
 		AuthRequired:      encodeList(a.AuthRequired),
 		AuthStatus:        encodeList(a.AuthStatus),

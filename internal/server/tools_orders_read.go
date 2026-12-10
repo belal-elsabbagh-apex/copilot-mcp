@@ -112,21 +112,25 @@ func getOrderAudit(ctx context.Context, _ *mcp.CallToolRequest, in getOrderAudit
 // input (TS orderFilterDimensionsSchema).
 type orderFilterArgs struct {
 	Type                 string   `json:"type,omitempty" jsonschema:"Order category, e.g. 'Outbound Referral' (default) or 'PCP Notes'"`
-	Locations            []string `json:"locations,omitempty" jsonschema:"Location names (get_order_filter_options). Resolved against the account's location list: a case-insensitive exact name wins, else the one name containing the value; no match or several is an error listing the candidates. Several values are a union. Orders with no location match any location filter (BE behaviour)"`
+	Locations            []string `json:"locations,omitempty" jsonschema:"Location names (get_order_filter_options). Resolved against the account's location list: a case-insensitive exact name wins, else the one name containing the value; no match or several is an error listing the candidates. Several values are a union. Orders with no location match only 'N/A' (the FE's own extra value), never any other location filter"`
 	Insurances           []string `json:"insurances,omitempty" jsonschema:"Insurance/payer names. Resolved against the account's insurance list (get_order_filter_options): a case-insensitive exact name wins, else the one name containing the value; no match or several is an error listing the candidates"`
 	Specialities         []string `json:"specialities,omitempty" jsonschema:"Speciality names, resolved like insurances; each expands to every referred facility under it (the BE has no speciality filter, it filters on those facilities). With referredTo, only facilities in both are kept"`
 	ReferredTo           []string `json:"referredTo,omitempty" jsonschema:"Referred facilities: a full referredFacilityUid/referredProviderUid (8-4-4-4-12 UUID) passes through; any other value matches every facility whose name contains it (case-insensitive). Several values are a union"`
-	OrderType            []string `json:"orderType,omitempty" jsonschema:"Order type names, e.g. 'Consultation Referral', 'Follow-up Visit', 'Imaging', 'Injections', 'Medical Supplies', 'Other', 'PCP Notes'"`
-	AuthRequired         []string `json:"authRequired,omitempty" jsonschema:"Authorization Required filter (UI strings)"`
-	AuthStatus           []string `json:"authStatus,omitempty" jsonschema:"Authorization Status filter"`
+	Affiliate            []string `json:"affiliate,omitempty" jsonschema:"Affiliates (providers at a facility, get_order_filter_options): a full affiliateUid passes through; any other value matches every affiliate whose name contains it (case-insensitive). Matches the order's selected affiliate; the BE UNIONs it with referredTo (orders matching either)"`
+	OrderType            []string `json:"orderType,omitempty" jsonschema:"Order type names (get_order_filter_options orderTypes, e.g. 'Referral', 'Consult', 'PCP Notes'), resolved like insurances"`
+	Urgency              []string `json:"urgency,omitempty" jsonschema:"Urgency names (get_order_filter_options urgencies: Routine, Urgent, Emergent), resolved like insurances"`
+	Pending              []string `json:"pending,omitempty" jsonschema:"Pending filter (the FE's Pending folder section): auth and/or time"`
+	ReferredToSources    []string `json:"referredToSources,omitempty" jsonschema:"Service location: internal and/or external referred-to"`
+	AuthRequired         []string `json:"authRequired,omitempty" jsonschema:"Authorization Required filter"`
+	AuthStatus           []string `json:"authStatus,omitempty" jsonschema:"Authorization Status filter (the BE silently returns 0 for an unknown value, so only these are accepted)"`
 	UploadStatusAuth     []string `json:"uploadStatusAuth,omitempty" jsonschema:"Upload Auth Status filter"`
 	UploadStatusFax      []string `json:"uploadStatusFax,omitempty" jsonschema:"Upload Fax Status filter"`
 	HasAuthScreenshot    *bool    `json:"hasAuthScreenshot,omitempty" jsonschema:"true = Pending Final Approval, false = Pending Review & Submission"`
 	SendFax              *bool    `json:"sendFax,omitempty" jsonschema:"Send Fax filter"`
 	MissingNotes         *bool    `json:"missingNotes,omitempty" jsonschema:"Missing Provider Notes filter"`
-	MRN                  string   `json:"mrn,omitempty" jsonschema:"Free-text MRN search"`
-	Search               string   `json:"search,omitempty" jsonschema:"Free-text patient/order search"`
-	FromDate             string   `json:"fromDate,omitempty" jsonschema:"Creation Date range start, MM-DD-YYYY"`
+	MRN                  string   `json:"mrn,omitempty" jsonschema:"Exact MRN (no partial match)"`
+	Search               string   `json:"search,omitempty" jsonschema:"Case-insensitive substring of the patient name (does not match MRN or order uid)"`
+	FromDate             string   `json:"fromDate,omitempty" jsonschema:"Creation Date range start, MM-DD-YYYY (ISO dates are rejected by the BE); either side of a date pair works alone"`
 	ToDate               string   `json:"toDate,omitempty" jsonschema:"Creation Date range end, MM-DD-YYYY"`
 	OrderDateFrom        string   `json:"orderDateFrom,omitempty" jsonschema:"Order Date range start, MM-DD-YYYY"`
 	OrderDateTo          string   `json:"orderDateTo,omitempty" jsonschema:"Order Date range end, MM-DD-YYYY"`
@@ -142,6 +146,7 @@ type orderFilterArgs struct {
 func (a orderFilterArgs) dimensions(sort string) copilot.OrderFilterDimensions {
 	return copilot.OrderFilterDimensions{
 		Type: a.Type, Locations: a.Locations, Insurances: a.Insurances, Specialities: a.Specialities, ReferredTo: a.ReferredTo,
+		Affiliate: a.Affiliate, Urgency: a.Urgency, Pending: a.Pending, ReferredToSources: a.ReferredToSources,
 		OrderType: a.OrderType, AuthRequired: a.AuthRequired, AuthStatus: a.AuthStatus,
 		UploadStatusAuth: a.UploadStatusAuth, UploadStatusFax: a.UploadStatusFax,
 		HasAuthScreenshot: a.HasAuthScreenshot, SendFax: a.SendFax, MissingNotes: a.MissingNotes,
@@ -201,9 +206,11 @@ func filterPatches() []Patch {
 	uploadStatus := []string{"not_started", "completed", "failed", "in_progress"}
 	return []Patch{
 		ItemsOf("authRequired", itemEnum("Yes", "No", "Skip")),
-		ItemsOf("authStatus", itemEnum("denied", "approved", "expired", "cancelled", "closed", "denied by Service Provider")),
+		ItemsOf("authStatus", itemEnum("denied", "approved", "expired", "cancelled", "closed", "denied by Service Provider", "pending")),
 		ItemsOf("uploadStatusAuth", itemEnum(uploadStatus...)),
 		ItemsOf("uploadStatusFax", itemEnum(uploadStatus...)),
+		ItemsOf("pending", itemEnum("auth", "time")),
+		ItemsOf("referredToSources", itemEnum("internal", "external")),
 	}
 }
 
@@ -251,14 +258,15 @@ func registerOrderReadTools(s *Server) {
 		Name:  "search_orders",
 		Title: "Search Copilot orders by dimension",
 		Description: "Filter an account's Copilot orders by any combination of location, insurance, speciality, " +
-			"referred-to, " +
+			"referred-to, affiliate, urgency, " +
 			"order type, auth/upload status, MRN, free-text search, or any of 5 date ranges, via " +
 			"POST /orders/filter. READ-ONLY. Returns slim, non-PHI rows (orderUid, status, dates, insurance, " +
 			"speciality, referredTo{name,npi,external}, auth/upload status — no patient data). insurance/" +
 			"orderType are omitted from a row when the request already filtered to exactly one value for " +
 			"that dimension (it would just repeat the filter back). Defaults to type='Outbound Referral', " +
 			"pageSize=100, pageNumber=1 (1-based; page N is sent to the BE as N-1). Use get_order for a single order's full detail including " +
-			"patient info. insurances / specialities / referredTo take friendly names and are resolved the way " +
+			"patient info. locations / insurances / orderType / urgency / specialities / referredTo / affiliate take " +
+			"friendly names and are resolved the way " +
 			"the Copilot UI does (see get_order_filter_options for the values); `resolved` lists, per input " +
 			"value, what was actually sent. A name that matches nothing, or several things, is an error " +
 			"listing the candidates.",
@@ -278,7 +286,8 @@ func registerOrderReadTools(s *Server) {
 		Title: "Get Copilot order counts per category folder",
 		Description: "Cheap per-folder order counts (For Review, PCP Notes, Processing, Archived, with their " +
 			"sub-buckets) for a given filter, via POST /orders/category/stats — same filter dimensions as " +
-			"search_orders (incl. name resolution of insurances / specialities / referredTo), no pagination. " +
+			"search_orders (incl. name resolution of locations / insurances / orderType / urgency / specialities / " +
+			"referredTo / affiliate), no pagination. " +
 			"READ-ONLY. Response shape is passed through as returned by the BE; when names were resolved, a " +
 			"top-level `resolved` array of notes is added.",
 		Annotations: readOnlyHints(true),
@@ -290,11 +299,12 @@ func registerOrderReadTools(s *Server) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_order_filter_options",
 		Title: "List the values Copilot order filters resolve against",
-		Description: "The account's filter option lists: `locations` (the names), `insurances` (the names the BE matches) and `specialities` " +
-			"[{name, specialityUid, orderType, facilities:[{name, referredFacilityUid}]}] (the FE's " +
-			"speciality -> facility tree). These are the values search_orders / get_order_category_stats " +
-			"locations, insurances, specialities and referredTo filters resolve against; a speciality filter is the set " +
-			"of its facility uids. READ-ONLY. Returns {env, profile, insurances, specialities}.",
+		Description: "The account's filter option lists: `locations` (the names, plus 'N/A' = orders with no location), " +
+			"`insurances` (the names the BE matches), `orderTypes`, `urgencies` and `specialities` " +
+			"[{name, specialityUid, orderType, facilities:[{name, referredFacilityUid, affiliates:[{name, affiliateUid}]}]}] " +
+			"(the FE's speciality -> facility -> affiliate tree). These are the values search_orders / " +
+			"get_order_category_stats name filters resolve against; a speciality filter is the set " +
+			"of its facility uids. READ-ONLY. Returns {env, profile, locations, insurances, orderTypes, urgencies, specialities}.",
 		Annotations: readOnlyHints(true),
 	}, getOrderFilterOptions,
 		Enum("env", config.Envs...),
