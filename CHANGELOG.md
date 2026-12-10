@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-10
+
 ### Added
 
 - **Order-filter parity with the Copilot web app** (`search_orders`, `get_order_category_stats`): new `urgency`,
