@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-16
+
+### Added
+
+- **`copilot-mcp login --profile <name>`**: when the web app signs straight into a clinic, the command switches the SSO
+  session into that profile's clinic and caches it under the profile's clinic scope.
+
+### Fixed
+
+- **`copilot-mcp login` timed out after a successful sign-in** when the web app keeps `refreshToken` in an HttpOnly
+  cookie instead of `localStorage.user`. The login now reads the `token`/`refreshToken` cookie pair from the browser and
+  checks that both carry the same clinic before caching them.
+
 ## [3.5.0] - 2026-12-10
 
 ### Added

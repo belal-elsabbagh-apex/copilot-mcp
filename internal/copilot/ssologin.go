@@ -1,9 +1,7 @@
 package copilot
 
-// `copilot-mcp login`: browser SSO sign-in for supporters. The BE's SAML redirect URIs are fixed
-// (no loopback or device flow), so we drive a real Chrome through the authorize URL and read the
-// session the web app stores in localStorage.user, then seed the support-scope cache entry every
-// other path (Connect, ListClinics, copilot-power-tools) switches clinics from and refreshes.
+// `copilot-mcp login` signs in through Chrome because the BE's SAML redirect URIs are fixed.
+// The helper reads the session on the configured web origin and seeds the normal session cache.
 
 import (
 	"cmp"
@@ -49,28 +47,33 @@ func ssoTarget(env config.Env, s config.EnvCreds) (authorizeURL, feOrigin string
 	return authorizeURL, u.Scheme + "://" + u.Host, nil
 }
 
-// ssoSession is the token pair the web app keeps in localStorage.user.
+// ssoSession is the pair issued by the web sign-in.
 type ssoSession struct {
 	Token        string `json:"token"`
 	RefreshToken string `json:"refreshToken"`
 }
 
-// parseSSOUser reads localStorage.user. ok=false until it holds a complete session minted at or
-// after notBefore: both tokens, a JWT `id` and `timestamp`, and an `iat` (seconds) that rules out a
-// session left in the profile by an earlier login.
+// parseSSOUser handles web builds that keep both tokens in localStorage.user.
 func parseSSOUser(raw string, notBefore time.Time) (ssoSession, bool) {
 	var s ssoSession
-	if json.Unmarshal([]byte(raw), &s) != nil || s.Token == "" || s.RefreshToken == "" {
+	if json.Unmarshal([]byte(raw), &s) != nil {
 		return ssoSession{}, false
+	}
+	return s, s.mintedSince(notBefore)
+}
+
+func (s ssoSession) mintedSince(notBefore time.Time) bool {
+	if s.Token == "" || s.RefreshToken == "" {
+		return false
 	}
 	if shared.JWTClaim(s.Token, "id") == nil {
-		return ssoSession{}, false
+		return false
 	}
 	if _, ok := TokenExpiry(s.Token); !ok {
-		return ssoSession{}, false
+		return false
 	}
 	iat, _ := shared.JWTClaim(s.Token, "iat").(float64)
-	return s, !time.Unix(int64(iat), 0).Before(notBefore)
+	return !time.Unix(int64(iat), 0).Before(notBefore)
 }
 
 // readSession looks for a finished sign-in in any page of the web app's origin.
@@ -84,23 +87,35 @@ func readSession(ctx context.Context, base, feOrigin string, notBefore time.Time
 		return ssoSession{}, false
 	}
 	for _, t := range targets {
-		if t.Type != "page" || t.WS == "" || !strings.HasPrefix(t.URL, feOrigin) {
+		if t.Type != "page" || t.WS == "" || (t.URL != feOrigin && !strings.HasPrefix(t.URL, feOrigin+"/")) {
 			continue
 		}
 		conn, err := dialCDP(ctx, t.WS)
 		if err != nil {
 			continue
 		}
-		raw, err := conn.evalString(ctx, `localStorage.getItem("user")`)
+		s, ok := readBrowserSession(ctx, conn, feOrigin, notBefore)
 		conn.close()
-		if err != nil {
-			continue
-		}
-		if s, ok := parseSSOUser(raw, notBefore); ok {
+		if ok {
 			return s, true
 		}
 	}
 	return ssoSession{}, false
+}
+
+func readBrowserSession(ctx context.Context, conn *cdpConn, feOrigin string, notBefore time.Time) (ssoSession, bool) {
+	raw, err := conn.evalString(ctx, `localStorage.getItem("user")`)
+	if err == nil {
+		if s, ok := parseSSOUser(raw, notBefore); ok {
+			return s, true
+		}
+	}
+	// The web app can keep refreshToken in an HttpOnly cookie, not in localStorage.
+	s, err := conn.browserSessionCookies(ctx, feOrigin)
+	if err != nil || !sameClinicID(TokenClinicID(s.Token), TokenClinicID(s.RefreshToken)) {
+		return ssoSession{}, false
+	}
+	return s, s.mintedSince(notBefore)
 }
 
 // pollSession waits for the sign-in to finish, until ctx ends.
@@ -145,9 +160,8 @@ type SSOLoginInfo struct {
 	SessionStartedAt time.Time // zero when the token carries no sessionStartedAt
 }
 
-// SSOLogin signs the support account of env in through the browser and caches the session.
-// Progress goes to progress.
-func SSOLogin(ctx context.Context, env config.Env, progress io.Writer) (SSOLoginInfo, error) {
+// SSOLogin caches a supporter session or switches it into the requested profile's clinic.
+func SSOLogin(ctx context.Context, env config.Env, profile string, progress io.Writer) (SSOLoginInfo, error) {
 	enabled, err := config.SessionCacheEnabled()
 	if err != nil {
 		return SSOLoginInfo{}, err
@@ -156,6 +170,10 @@ func SSOLogin(ctx context.Context, env config.Env, progress io.Writer) (SSOLogin
 		return SSOLoginInfo{}, fmt.Errorf("copilot.sessionCache is false: a login would be lost on exit — enable it first")
 	}
 	support, err := config.ResolveSupport(env)
+	if err != nil {
+		return SSOLoginInfo{}, err
+	}
+	clinicUID, err := ssoProfileClinic(env, profile, support.BE)
 	if err != nil {
 		return SSOLoginInfo{}, err
 	}
@@ -180,26 +198,65 @@ func SSOLogin(ctx context.Context, env config.Env, progress io.Writer) (SSOLogin
 		return SSOLoginInfo{}, fmt.Errorf("no completed sign-in within %s (%w)", ssoTimeout, err)
 	}
 
-	expiresAt, _ := TokenExpiry(s.Token)
-	key := SessionKey(env, support.BE, support.Email, "support")
-	cachePutEntry(key, cachedSession{
-		Scope:     "support",
-		Token:     s.Token,
-		Cookies:   map[string]string{"token": s.Token, "refreshToken": s.RefreshToken},
-		ExpiresAt: expiresAt,
-	})
-	if _, ok := readDisk().Sessions[key]; !ok {
-		return SSOLoginInfo{}, fmt.Errorf("signed in, but the session could not be written to %s", cachePath())
+	entry, err := cacheSSOSession(ctx, env, support, clinicUID, s)
+	if err != nil {
+		return SSOLoginInfo{}, err
 	}
-
-	id, _ := shared.JWTClaim(s.Token, "id").(float64)
-	info := SSOLoginInfo{UserID: int64(id), AccessExpiresAt: time.UnixMilli(int64(expiresAt))}
-	info.MFASource, _ = shared.JWTClaim(s.Token, "supportMfaSource").(string)
-	if started, ok := shared.JWTClaim(s.Token, "sessionStartedAt").(float64); ok {
+	id, _ := shared.JWTClaim(entry.Token, "id").(float64)
+	info := SSOLoginInfo{UserID: int64(id), AccessExpiresAt: time.UnixMilli(int64(entry.ExpiresAt))}
+	info.MFASource, _ = shared.JWTClaim(entry.Token, "supportMfaSource").(string)
+	if started, ok := shared.JWTClaim(entry.Token, "sessionStartedAt").(float64); ok {
 		if started < 1e12 { // seconds rather than milliseconds
 			started *= 1000
 		}
 		info.SessionStartedAt = time.UnixMilli(int64(started))
 	}
 	return info, nil
+}
+
+func ssoProfileClinic(env config.Env, profile, supportBE string) (string, error) {
+	if profile == "" {
+		return "", nil
+	}
+	auth, err := config.ResolveAuth(profile, env)
+	if err != nil {
+		return "", err
+	}
+	if auth.Mode != config.ModeSupport || strings.TrimRight(auth.BE, "/") != strings.TrimRight(supportBE, "/") {
+		return "", fmt.Errorf("profile %q must use the %s SSO support backend", profile, env)
+	}
+	return auth.ClinicUID, nil
+}
+
+func cacheSSOSession(ctx context.Context, env config.Env, support config.EnvCreds, clinicUID string, s ssoSession) (cachedSession, error) {
+	cookies := map[string]string{"token": s.Token, "refreshToken": s.RefreshToken}
+	scope, token := "support", s.Token
+	if clinicUID != "" {
+		switched, err := doSwitchClinic(ctx, support.BE, env, cookies, clinicUID)
+		if err != nil {
+			return cachedSession{}, err
+		}
+		scope, token, cookies = "clinic:"+clinicUID, switched.token, switched.client.cookies()
+	}
+	clinicID := TokenClinicID(token)
+	if clinicUID != "" && clinicID == nil {
+		return cachedSession{}, fmt.Errorf("switch-clinic returned a clinic-less session")
+	}
+	if clinicUID != "" && (cookies["token"] != token || !sameClinicID(TokenClinicID(cookies["refreshToken"]), clinicID)) {
+		return cachedSession{}, fmt.Errorf("switch-clinic did not return a matching clinic cookie pair")
+	}
+	if clinicUID == "" && clinicID != nil {
+		return cachedSession{}, fmt.Errorf("browser signed in to a clinic; rerun login with --profile to choose the clinic to cache")
+	}
+	expiresAt, ok := TokenExpiry(token)
+	if !ok || expiresAt <= float64(time.Now().UnixMilli()) {
+		return cachedSession{}, fmt.Errorf("sign-in returned no usable session expiry")
+	}
+	key := SessionKey(env, support.BE, support.Email, scope)
+	entry := cachedSession{Scope: scope, ActiveClinicID: clinicID, Token: token, Cookies: cookies, ExpiresAt: expiresAt}
+	cachePutEntry(key, entry)
+	if saved, ok := readDisk().Sessions[key]; !ok || saved.Token != token {
+		return cachedSession{}, fmt.Errorf("signed in, but the session could not be written to %s", cachePath())
+	}
+	return entry, nil
 }

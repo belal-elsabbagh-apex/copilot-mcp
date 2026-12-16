@@ -70,13 +70,15 @@ func TestParseSSOUserNeedsACompleteSessionMintedByThisLogin(t *testing.T) {
 	}
 }
 
-// fakeDevtools serves /json/list with one page on origin and a CDP socket answering every
-// Runtime.evaluate with user (the localStorage.user value).
-func fakeDevtools(t *testing.T, origin, user string) string {
+func fakeDevtools(t *testing.T, origin, user string, cookies map[string]string) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	cookieRows := make([]map[string]string, 0, len(cookies))
+	for name, value := range cookies {
+		cookieRows = append(cookieRows, map[string]string{"name": name, "value": value})
+	}
 	mux.HandleFunc("/json/list", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode([]map[string]string{
 			{"type": "page", "url": "https://login.microsoftonline.com/x", "webSocketDebuggerUrl": "ws://" + srv.Listener.Addr().String() + "/never"},
@@ -99,6 +101,10 @@ func fakeDevtools(t *testing.T, origin, user string) string {
 			}
 			// An event first: call() must skip it and still match its own id.
 			wsjson.Write(r.Context(), ws, map[string]any{"method": "Runtime.executionContextCreated"})
+			if req.Method == "Network.getCookies" {
+				wsjson.Write(r.Context(), ws, map[string]any{"id": req.ID, "result": map[string]any{"cookies": cookieRows}})
+				continue
+			}
 			wsjson.Write(r.Context(), ws, map[string]any{"id": req.ID, "result": map[string]any{"result": map[string]any{"type": "string", "value": user}}})
 		}
 	})
@@ -108,17 +114,30 @@ func fakeDevtools(t *testing.T, origin, user string) string {
 func TestPollSessionReadsLocalStorageFromThePageOnTheWebAppOrigin(t *testing.T) {
 	const origin = "https://copilot.example"
 	claims := map[string]any{"id": 335, "iat": time.Now().Unix(), "timestamp": time.Now().Add(time.Hour).UnixMilli()}
-	base := fakeDevtools(t, origin, ssoUserJSON(t, claims, "refresh-1"))
+	base := fakeDevtools(t, origin, ssoUserJSON(t, claims, "refresh-1"), nil)
 	s, err := pollSession(t.Context(), base, origin, time.Now().Add(-time.Minute))
 	if err != nil || s.RefreshToken != "refresh-1" {
 		t.Errorf("session = %+v, err = %v", s, err)
 	}
 }
 
+func TestPollSessionUsesHttpOnlyCookiesWhenLocalStorageLacksRefreshToken(t *testing.T) {
+	const origin = "https://copilot.example"
+	now := time.Now()
+	claims := map[string]any{"id": 335, "iat": now.Unix(), "timestamp": now.Add(time.Hour).UnixMilli(), "activeClinicId": 33}
+	access := jwt(claims)
+	refresh := jwt(map[string]any{"id": 335, "iat": now.Unix(), "timestamp": now.Add(time.Hour).UnixMilli(), "activeClinicId": 33, "kind": "refresh"})
+	base := fakeDevtools(t, origin, ssoUserJSON(t, claims, ""), map[string]string{"token": access, "refreshToken": refresh})
+	s, ok := readSession(t.Context(), base, origin, now.Add(-time.Minute))
+	if !ok || s.Token != access || s.RefreshToken != refresh {
+		t.Fatal("did not recover the clinic's session from its cookies")
+	}
+}
+
 func TestPollSessionTimesOutWhileTheProfileOnlyHoldsAStaleSession(t *testing.T) {
 	const origin = "https://copilot.example"
 	stale := map[string]any{"id": 335, "iat": time.Now().Add(-time.Hour).Unix(), "timestamp": time.Now().Add(time.Hour).UnixMilli()}
-	base := fakeDevtools(t, origin, ssoUserJSON(t, stale, "old"))
+	base := fakeDevtools(t, origin, ssoUserJSON(t, stale, "old"), nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	if s, err := pollSession(ctx, base, origin, time.Now().Add(-time.Minute)); err == nil {
