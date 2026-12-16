@@ -175,6 +175,10 @@ whenever a tool reports `SSO session missing or expired`:
 copilot-mcp login --env prod        # or --env pre_prod; via npx: npx -y <release tgz URL> login --env prod
 ```
 
+If the web app signs straight into a clinic, use `copilot-mcp login --env prod --profile chccc` (replace `chccc`
+with the configured profile you need). The command switches to that clinic through Copilot and caches the
+clinic session under that profile.
+
 It opens Chrome on a dedicated profile (on WSL, Windows Chrome with the profile in `%LOCALAPPDATA%\copilot-mcp`;
 elsewhere `google-chrome`/`chromium` from `PATH` with the profile in `~/.cache/copilot-mcp/chrome-profile`;
 `COPILOT_MCP_CHROME` overrides the binary). Sign in to Entra, or let it reuse the profile's Entra session; the command

@@ -23,17 +23,17 @@ import (
 // version is stamped by the Makefile (-X main.version=...) from the git tag.
 var version = "dev"
 
-// login runs `copilot-mcp login [--env prod|pre_prod]`.
 func login(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	env := fs.String("env", string(config.Prod), "environment to sign in to (prod|pre_prod)")
+	profile := fs.String("profile", "", "support-account profile whose clinic session to cache")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if !slices.Contains(config.Envs, config.Env(*env)) {
 		return fmt.Errorf("unknown --env %q (want prod or pre_prod)", *env)
 	}
-	info, err := copilot.SSOLogin(ctx, config.Env(*env), os.Stderr)
+	info, err := copilot.SSOLogin(ctx, config.Env(*env), *profile, os.Stderr)
 	if err != nil {
 		return err
 	}

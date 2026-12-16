@@ -1,7 +1,6 @@
 package copilot
 
-// A minimal Chrome DevTools Protocol client: just enough for `copilot-mcp login` to read the web
-// app's localStorage and close the browser it launched.
+// A minimal Chrome DevTools Protocol client for the dedicated `copilot-mcp login` browser.
 
 import (
 	"context"
@@ -72,6 +71,34 @@ func (c *cdpConn) call(ctx context.Context, method string, params any) (json.Raw
 		}
 		return msg.Result, nil
 	}
+}
+
+func (c *cdpConn) browserSessionCookies(ctx context.Context, origin string) (ssoSession, error) {
+	raw, err := c.call(ctx, "Network.getCookies", struct {
+		URLs []string `json:"urls"`
+	}{URLs: []string{origin + "/"}})
+	if err != nil {
+		return ssoSession{}, err
+	}
+	var res struct {
+		Cookies []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"cookies"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return ssoSession{}, err
+	}
+	var session ssoSession
+	for _, cookie := range res.Cookies {
+		switch cookie.Name {
+		case "token":
+			session.Token = cookie.Value
+		case "refreshToken":
+			session.RefreshToken = cookie.Value
+		}
+	}
+	return session, nil
 }
 
 // evalString evaluates a JS expression in the page and returns its string value ("" when the
