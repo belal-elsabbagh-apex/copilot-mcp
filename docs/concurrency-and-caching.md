@@ -23,7 +23,7 @@ consulted by a read tool can be bypassed per call with `refresh: true` (§1b).
 | **Apex artifact listing** | `artifacts\|<apiUrl>\|<folderId>\|<jobId>` | `internal/memo` memory tier (64 MiB total, 8 MiB per entry, 24 h max age, LRU by bytes; row cost flat 256 B) in front of the disk tier (§1a), namespace `apex` | `ResetClient` → `readCache.Flush()` (memory tier) | `apex/readcache.go` |
 | **Apex parsed `job.log`** | `log\|<apiUrl>\|<folderId>\|<jobId>\|<artifactId>\|<size>` | same cache and namespace; cost 1.5× raw bytes; a >5 MiB tail read is stored with its `partial` flag | same | `apex/readcache.go` |
 | **UiPath RobotLogs** | orchestrator URL, resolved folder, job key, the **full** encoded OData params, `OnlyFailures`, tail | memory + disk, namespace `uipath-logs`; row cost 128 B + text | `config.OnReload` (memory tier) | `uipath/readcache.go` |
-| **UiPath terminal job detail** (`Key eq` read incl. Input/OutputArguments; `get_job`, faults builder) | `<orchestrator URL>\|<folder>\|job\|<jobKey>` via `cachedJobByKey` | memory + disk, namespace `uipath-jobs`; stored only when terminal and ended > 5 min ago. `FetchJobByKey` and the `stop_job` guard stay raw | `config.OnReload` (memory tier) | `uipath/readcache.go` (`cachedJobByKey`) |
+| **UiPath terminal job detail** (`Key eq` read incl. Input/OutputArguments; faults builder) | `<orchestrator URL>\|<folder>\|job\|<jobKey>` via `cachedJobByKey` | memory + disk, namespace `uipath-jobs`; stored only when terminal and ended > 5 min ago. `FetchJobByKey` and the `stopJob` guard stay raw | `config.OnReload` (memory tier) | `uipath/readcache.go` (`cachedJobByKey`) |
 | Per-operation settings memo | one `Source` per logged-in client: order-type list, speciality tree, order-name tree | the lifetime of ONE tool call; never shared across calls (apply re-plans with fresh `Source`s) | goes out of scope | `copilot/settings/source.go` |
 | Per-sweep Apex queue listing | `(env, folder)` inside a ctx made by `apex.WithQueueListMemo` | the lifetime of one `find_stuck_orders` call; errors are not retained; concurrent callers share one listing | goes out of scope | `apex/queuememo.go`, wired in `sweep/sweep.go` |
 
@@ -45,7 +45,7 @@ read only on a miss, inside the `memo.Fetch` closure.
   overrides to folder B.
 - Corrupt, expired or unreadable disk files read as a miss and are removed; a disk failure logs one warning per
   cache and the tool call carries on.
-- UiPath `get_job_logs` makes one extra light `Jobs` read per id (`Id,Key,State,EndTime`, `fetchJobState`) on a
+- UiPath job-log reads (`GetJobLogs`) make one extra light `Jobs` read per id (`Id,Key,State,EndTime`, `fetchJobState`) on a
   **miss only**, to obtain the live verdict for the store decision; it runs in parallel with the logs fetch (no
   added wall time). A hit makes no upstream call at all.
 
@@ -68,10 +68,9 @@ read only on a miss, inside the `memo.Fetch` closure.
 
 ### 1b. `refresh: true`
 
-An optional boolean on `get_job`, `get_job_logs`, `build_faulted_job_issue` and `get_job_artifacts`. On the first
-three it skips the cache **reads** (memory and disk) and still stores a cacheable fresh result, replacing the old
-entry. `get_job_artifacts` never reads a cache (it always calls the raw `listArtifacts`), so there `refresh` only
-re-downloads files even when the sidecar matches. It travels as a request-scoped context
+An optional boolean on `build_faulted_job_issue`. It skips the cache **reads** (memory and disk) and still stores a
+cacheable fresh result, replacing the old
+entry. It travels as a request-scoped context
 flag (`memo.RefreshIf`/`WithRefresh`), not through the `orchestrator.Backend` arg structs. Use it when a cached
 terminal job looks stale (late-arriving logs, a re-pinned release changing `ProcessVersion`).
 
@@ -82,7 +81,7 @@ terminal job looks stale (late-arriving logs, a re-pinned release changing `Proc
 | UiPath `GetJobs`/`GetJobLogs` per-id work (`fetchJobsForKeys`, `fetchJobLogsForKeys`) | `shared.MapIsolated` — input-ordered, per-key error isolation, no chunk barrier | **8** (`maxConcurrency`, `uipath/client.go`) |
 | UiPath transport | one shared `http.Transport` | `MaxIdleConnsPerHost` 16, `MaxIdleConns` 32 |
 | UiPath 429 | shared `rateGate`: a 429 pauses **all** UiPath requests until `Retry-After` (default 5 s, clamped 65 s) | ≤ 5 retries on **any method** (`shared.MaxRateLimitRetries`); a 401 gets one token-refresh replay, also any method. Neither means the request was processed, so a write cannot double-post. No network-error retry |
-| Apex data GETs and downloads | package semaphore `dataSem` inside `apexRequest`; `shared.MapOrdered` fan-outs (`get_job`/`get_job_logs` over ≤ 25 ids, `list_jobs` over workflows) | **8** (`fanOut`, `apex/client.go`); login and `/folders` are outside it |
+| Apex data GETs and downloads | package semaphore `dataSem` inside `apexRequest`; `shared.MapOrdered` fan-outs (`GetJobs`/`GetJobLogs` over ≤ 25 ids, `ListJobs` over workflows) | **8** (`fanOut`, `apex/client.go`); login and `/folders` are outside it |
 | Apex find-order per-queue search and per-item job lookup | `shared.MapOrdered` | **6** (`findConcurrency`, `apex/backend.go`) |
 | Apex paging (`apexPages`) | page 1 first (gives `total_pages`), then pages 2..N | window **4**, results in page order, never past `ceil(limit/pageSize)` |
 | Apex transport | shared transport, `ResponseHeaderTimeout` 300 s (undici's default, which the TS ran under; a slow `POST /jobs` may already have started) | `MaxIdleConnsPerHost` 16; GET-only retries 3 (network) + 3 (429); a 401 re-logins once and replays any method; no other write retry |
@@ -92,7 +91,7 @@ terminal job looks stale (late-arriving logs, a re-pinned release changing `Proc
 | `find_clone_candidates` page scan | prefetch, early stop at limit/empty page abandons ≤ 1 page | window **2** (`cloneScanWindow`) |
 | `get_order` | order fetch ‖ `medicalAuthorizations` listing (requested once) | 2 |
 | `build_queue_item` | `ClinicOwnerEmail` ‖ `FetchOrder` (errgroup) | 2 |
-| Apex `list_triggers`, UiPath faults builder (job ‖ logs) | concurrent pairs | 2 |
+| Apex `ListTriggers`, UiPath faults builder (job ‖ logs) | concurrent pairs | 2 |
 | `backends.FindOrderAcross`, `doctor`, `connect(prod)‖connect(pre)` | one goroutine per backend / probe / env | 2 / ~10 / 2 |
 | Apex artifact downloads | stream to a 0600 temp file in the target dir then rename (a failed download never leaves a partial under the real name); a file is skipped when it exists **and** the hidden sidecar `.<name>.meta.json` `{artifactId,sizeBytes}` matches the freshly listed artifact | sequential |
 
@@ -109,17 +108,17 @@ steps run).
 1. **Anything feeding a write guard.** Apex `listQueues`/`listWorkflows`/`getJob`/`getQueueItem` in
    `apex/actions.go`; UiPath `FetchJobByKey`/`GetQueueItem` in `uipath/actions.go`; the Apex folder map behind
    `assertEnvFoldersDistinct`. A stale answer could resolve the wrong queue, prove a stale folder membership, or
-   skip a fetch-first refusal. Write paths and `get_job_artifacts` call the raw functions; tests prove a write after
+   skip a fetch-first refusal. Write paths and `apex.DownloadJobArtifacts` call the raw functions; tests prove a write after
    a cached read still re-reads live (Apex `StopJob`, `AddQueueItem` under a memo ctx, UiPath `stopJob`).
-2. **Order → queue-item searches and any list** (`find_order_queue_items`, `list_jobs`, `list_queue_items`): they
+2. **Order → queue-item searches and any list** (`find_order_queue_items`, `ListJobs`, `list_queue_items`): they
    grow on re-queue/retry (UiPath old items go `Retried`; Apex a retry appends a job).
-3. **UiPath `list_processes` / `list_triggers`** — pin and wiring verification before `start_job`; a cached pin
+3. **UiPath `ListProcesses` / `ListTriggers`** — pin and wiring verification before a job start; a cached pin
    would verify the wrong version.
-4. **Copilot orders, `get_order`, `search_orders`, `get_order_category_stats`** — status changes after submit; no
+4. **Copilot orders, `get_order`, `search_orders` (incl. `countsOnly`)** — status changes after submit; no
    immutability contract.
 5. **Settings reads between `plan_settings_sync` and `apply_settings_sync`** — apply must re-plan live; a cache
    would defeat the stale-id (`unmatchedIds`) protection.
-6. **Non-terminal jobs, not-found, any error** (a job is "not found" for a moment after `start_job`).
+6. **Non-terminal jobs, not-found, any error** (a job is "not found" for a moment after `StartJob`).
 7. **Apex job detail** (`callback_status`/`needs_review` can move after the end; a superseded retry parent can flip
    `failed` → `cancelled`). `getJob` is live on every call and is what supplies the settled verdict.
 8. **Queue content (`SpecificContent`: member name/id) and anything not in the §1 table.** The persisted job caches

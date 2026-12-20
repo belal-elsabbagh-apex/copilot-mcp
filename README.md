@@ -53,14 +53,14 @@ with `COPILOT_MCP_CONFIG` set to that path.
 
 ## Tools
 
-35 tools, grouped below by domain. **Args** lists only the arguments relevant to auth/scope
+26 tools, grouped below by domain. **Args** lists only the arguments relevant to auth/scope
 (`env`, `profile`, `orchestrator`) — see each tool's own schema for the rest. Every Copilot tool requires an
 explicit `profile`; most also require an explicit `env` (`prod` | `pre_prod`) — neither is ever
 defaulted. The one exception is `list_clinics`, which takes `env` but no `profile`: it's the
 discovery tool that produces the profile → clinicUid mapping, so requiring a profile would be
 circular. Orchestrator tools also take `env` but no `profile` (orchestrators auth globally, not per-account), plus an
 `orchestrator` (`uipath` | `apex`) that is **required and never defaulted** on every job- or queue-level tool. The carve-outs:
-`find_order_queue_items` and `find_stuck_orders` (omitted = every registered backend) and the Apex-only `get_job_artifacts` (no `orchestrator` arg).
+`find_order_queue_items` and `find_stuck_orders` (omitted = every registered backend).
 
 ### Copilot orders
 
@@ -77,9 +77,8 @@ All read tools here are READ-ONLY. Writes (`delete_preprod_order`, `create_prepr
 | `delete_preprod_order` | `profile` | Delete one or more orders from PRE-PROD (`DELETE /api/v1/orders/{uid}`). Never targets prod. |
 | `get_order` | `env`, `profile` | Fetch one order's normalized detail (status, insurance, ICD/CPT, facility, POS, note presence) plus `documents` — clickable CDN links for the auth-screenshot/authorization-summary PDFs when they exist (CloudFront signed-cookie protected; never fetched server-side). |
 | `get_order_audit` | `env`, `profile` | One page of an order's audit trail (`GET /orders/{uid}/audit`): who did what and when — actor, source, action, UI text and field-level `changes`. Page with `cursor` = the previous `nextCursor`; `limit` 1–1000, `order` `asc`/`desc`. Bot `/selected-facility` writes appear under the token owner's name, not a system actor. PHI in `Referral Form *` diffs. |
-| `search_orders` | `env`, `profile` | Filter an account's orders by location, insurance, speciality, referred-to, affiliate, order type, urgency, auth/upload status, pending, service location (`referredToSources`), MRN (exact), patient-name search or any of 5 date ranges (`MM-DD-YYYY`) (`POST /orders/filter`). `locations`, `insurances`, `orderType`, `urgency`, `specialities`, `referredTo` and `affiliate` take names, resolved the way the Copilot UI does (case-insensitive exact name, else the one name containing the value; several matches or none is an error listing candidates; a speciality expands to all its facilities; a non-UUID `referredTo`/`affiliate` matches facility/affiliate names; the BE unions `affiliate` with `referredTo`); `resolved` echoes what was sent. Orders with no location match only the location `N/A`. Enum filters (`authStatus`, `authRequired`, upload statuses, `pending`, `referredToSources`) are validated by the schema. Returns slim, non-PHI rows (`referredTo.npi` is always a string, even when the BE sends a number); defaults to type `Outbound Referral`, `pageSize` 100, `pageNumber` 1 (1-based). |
-| `get_order_category_stats` | `env`, `profile` | Cheap per-folder order counts (For Review, PCP Notes, Processing, Archived, with sub-buckets) for a filter, same dimensions and name resolution as `search_orders`, no pagination; a top-level `resolved` array is added when names were resolved. |
-| `get_order_filter_options` | `env`, `profile` | The values the `search_orders` / `get_order_category_stats` name filters resolve against: `locations` (names, plus `N/A`), `insurances`, `orderTypes`, `urgencies` and `specialities` (name, uid, order type, facilities with uids and their affiliates). |
+| `search_orders` | `env`, `profile` | Filter an account's orders by location, insurance, speciality, referred-to, affiliate, order type, urgency, auth/upload status, pending, service location (`referredToSources`), MRN (exact), patient-name search or any of 5 date ranges (`MM-DD-YYYY`) (`POST /orders/filter`). `locations`, `insurances`, `orderType`, `urgency`, `specialities`, `referredTo` and `affiliate` take names, resolved the way the Copilot UI does (case-insensitive exact name, else the one name containing the value; several matches or none is an error listing candidates; a speciality expands to all its facilities; a non-UUID `referredTo`/`affiliate` matches facility/affiliate names; the BE unions `affiliate` with `referredTo`); `resolved` echoes what was sent. Orders with no location match only the location `N/A`. Enum filters (`authStatus`, `authRequired`, upload statuses, `pending`, `referredToSources`) are validated by the schema. Returns slim, non-PHI rows (`referredTo.npi` is always a string, even when the BE sends a number); defaults to type `Outbound Referral`, `pageSize` 100, `pageNumber` 1 (1-based). `countsOnly: true` returns the per-folder order counts (For Review, PCP Notes, Processing, Archived, with sub-buckets) for the same filter instead of rows, the BE response passed through plus a top-level `resolved` when names were resolved; it takes no `pageSize`, `pageNumber` or `sort`. |
+| `get_order_filter_options` | `env`, `profile` | The values the `search_orders` name filters resolve against: `locations` (names, plus `N/A`), `insurances`, `orderTypes`, `urgencies` and `specialities` (name, uid, order type, facilities with uids and their affiliates). |
 | `find_stuck_orders` | `env`, `profile`, `orchestrator?` | Scan recent orders in an env and flag ones sitting in a non-terminal status (default `inProgress`/`incomplete`/`pending`). Optional `crossCheck` correlates each to its queue item(s) and job(s) on UiPath and/or Apex (`orchestrator` omitted = both) for a coarse verdict using the latest attempt; adds `job-never-started` for an Apex job that failed before any worker claimed it. Each stuck order carries `orchestrator: { backend, verdict, … }`. |
 | `build_queue_item` | `env`, `profile`, `orchestrator` | Fetch an order and BUILD the queue-item request payload for the chosen orchestrator — never POSTs. `IsApproved` is always `false`. UiPath stringifies array/object fields as before; Apex keeps native types. Pair with `add_queue_item` to actually post it. |
 | `get_login_token` | `env`, `profile` | Log into the Copilot BE (reusing a cached session) and return the session JWT (the same token UiPath callbacks use as `SpecificContent.token`), plus `mode` (`support`/`direct`), `clinicUid`, and `activeClinicId`. Authenticates only — reads/writes no order data. |
@@ -91,15 +90,9 @@ All READ-ONLY. Every tool takes `env` and `orchestrator` (`uipath` | `apex`); re
 
 | Tool | Args | What it does |
 |------|------|--------------|
-| `list_jobs` | `env`, `orchestrator` | List the most recent jobs in a folder, newest first, no order correlation (`since`, `processName`, `top`, `folder`). Apex rows are thin (`fault.class` = `error_class`); use `get_job` for detail. |
-| `get_job` | `env`, `orchestrator` | Fetch one (`jobId`) or up to 25 (`jobIds`) jobs — the light poll target after `start_job`. `includeLogDigest:true` adds a structured fault + condensed log digest; on Apex a missing log yields `logsUnavailable.reason` = `running` \| `never-started` \| `artifact-policy` instead of a digest. Optional `refresh: true` bypasses the persistent cache (see Caching). |
-| `get_job_logs` | `env`, `orchestrator` | Fetch a job's logs (oldest first, capped 500), batchable via `jobIds` (up to 25) and filterable (`minLevel`, `contains`, `onlyFailures`, `tail`); messages truncate to 400 chars unless `fullMessages:true`; `includeRawFields` adds each row's structured fields; `includeVideo` adds a `video` reference. Optional `refresh: true` bypasses the persistent cache (see Caching). |
-| `get_job_artifacts` | `env` (**no `orchestrator`: Apex-only**) | List a job's artifacts (`filename`, `type`, `sizeBytes`) and optionally `download` named files (or `"all"`) to `~/.cache/copilot-mcp/artifacts/<jobId>/` (mode `0700`) — `job.log`, `trace.zip`, screenshots, recording. PHI: never commit or paste them. Optional `refresh: true` bypasses the persistent cache (see Caching). |
-| `find_order_queue_items` | `env`, `orchestrator?` | Find the queue item(s) an order flowed through and their job ids. `orchestrator` omitted = search every registered backend (each fails independently into `searchErrors`); `folder` is only accepted with an explicit `orchestrator`. Output `jobIds: { uipath?: […], apex?: […] }` feeds straight into `get_job`'s `jobIds`. |
+| `find_order_queue_items` | `env`, `orchestrator?` | Find the queue item(s) an order flowed through and their job ids. `orchestrator` omitted = search every registered backend (each fails independently into `searchErrors`); `folder` is only accepted with an explicit `orchestrator`. Output `jobIds: { uipath?: […], apex?: […] }` lists the job ids per backend. |
 | `list_queue_items` | `env`, `orchestrator` | Browse a portal's queue for triage — `queue` is a portal key/alias or a queue id, optionally filtered by `status`. |
 | `list_queues` | `env`, `orchestrator` | List queues in a folder — use to discover a queue id (pre-prod ids differ from the prod portal registry) or the exact queue name for `add_queue_item`. |
-| `list_processes` | `env`, `orchestrator` | List processes (UiPath releases / Apex workflows) — `id` is the `processId` `start_job` takes; check `version` (UiPath: `isLatestVersion`) and, on Apex, `details.artifactPolicy`. |
-| `list_triggers` | `env`, `orchestrator` | List triggers (queue + time). Apex has no triggers API, so queue triggers are synthesized from queues (`enabled` = active and auto-drain) and time triggers come from schedules. |
 | `pull_queue_item` | `orchestrator`, `env` (optional if `url` given) | Fetch one queue item (UiPath: Orchestrator `url` or `itemId`; Apex: `queueId` + `itemId`) and return its content as a ready-to-run test payload. `IsApproved` is always forced `false`. |
 | `build_faulted_job_issue` | `env`, `orchestrator` | Read a faulted job + its logs and BUILD a ready-to-post GitHub issue payload (`title`/`body`/`labels`/`faultSignature`/`searchQuery`/`recurrenceComment`). Posts nothing — the caller hands the payload to a GitHub MCP server. Optional `refresh: true` bypasses the persistent cache (see Caching). |
 
@@ -112,8 +105,6 @@ any HTTP call (UiPath: the dev-clone folder; Apex: the `Authorization Test` fold
 |------|------|--------------|
 | `add_queue_item` | `env`, `orchestrator` | POST one item to a pre-prod queue (`queue`, `reference`, `specificContent`). `IsApproved` is forced `false`; a configured `serverURL`/`queueUrl` must match pre-prod; `<TO-FILL>` placeholders are rejected. Pace ~1/s when enqueueing many. |
 | `delete_queue_item` | `env`, `orchestrator` | Delete one queue item (`itemId`; Apex also `queueId`). Fetch-first: refuses unless the item's current status is `New`, so run history is never destroyed. Apex also refuses a `queueId` that isn't in the `Authorization Test` folder. |
-| `start_job` | `env`, `orchestrator` | Start job(s) for a process (`processId`, `input`, `jobsCount` 1–5; Apex also requires `matchValue`). The job runs the process's pinned/current version as resolved at dispatch — re-check `list_processes` right before starting if others are publishing. |
-| `stop_job` | `env`, `orchestrator` | Stop (`SoftStop`) or kill (`Kill`) a job. Fetch-first: refuses a job already in a terminal state. Apex also refuses a job outside the `Authorization Test` folder. |
 
 ### Settings sync (prod ↔ pre-prod)
 
@@ -138,8 +129,7 @@ only settings tool that writes, and it's additive-only against pre-prod (never o
 ## Prompts
 
 User-invokable workflow prompts chain the tools above for common ops tasks:
-`diagnose-order`, `reconcile-settings`, `inspect-settings`, `clone-and-verify-order`,
-`triage-stuck-orders`, `report-faulted-jobs`, and `send-mcp-feedback`.
+`reconcile-settings`, `inspect-settings`, `clone-and-verify-order`, and `send-mcp-feedback`.
 
 `reconcile-settings` walks the full settings workflow: `list_setting_sections` →
 `diff_settings` → `plan_settings_sync` → review the planned action ids with the user →
@@ -154,14 +144,6 @@ fails or the order doesn't reach forReview, the prompt diagnoses via `list_setti
 `diff_settings` → `plan_settings_sync`, reporting a proposed fix rather than applying one.
 Submitting the resulting order is a separate, explicit `submit_preprod_order` call that only
 happens with the user's authorization.
-
-`report-faulted-jobs` finds faulted jobs on the chosen `orchestrator` (`uipath` or `apex`; prod by default) and files each as a
-GitHub issue on `Apex-Medical-AI-Inc/RPAPlaywright` — creating one issue per distinct fault
-and commenting on the existing issue when the same fault recurs. Apex fault signatures are
-`apex:`-prefixed so they never collide with UiPath ones. This server holds **no
-GitHub credentials**: the prompt drives a **GitHub MCP server connected in the host** to do
-the actual search/create/comment, so that server must be connected with write access to the
-repo.
 
 `send-mcp-feedback` (`summary`, optional `kind` = `bug` | `feedback`) turns a report about this server itself into a
 GitHub issue via `build_mcp_issue` and the host's GitHub tooling.
@@ -260,9 +242,6 @@ Add an `apex` block to enable `orchestrator: "apex"`:
 - With neither source configured, every `orchestrator: "apex"` call fails with "Apex is not
   configured"; UiPath and Copilot tools are unaffected. `doctor` reports which source was used.
 
-`get_job_artifacts` downloads Apex artifacts to `~/.cache/copilot-mcp/artifacts/<jobId>/`
-(directory mode `0700`, never inside a repo). Treat them as PHI.
-
 See the `copilot://reference/config-guide` MCP resource for a full field-by-field walkthrough
 (load order, an annotated JSON template, and the `doctor`/`list_clinics` verification steps) —
 it's what an agent reads to set this server up from scratch.
@@ -291,11 +270,10 @@ per-hit read would spend the tenant's 100 req/min `Jobs` budget); UiPath makes i
 
 - **Job logs and outputs are PHI and now persist on disk** under the cache directory (`~/.cache/copilot-mcp/`;
   `$XDG_CACHE_HOME` and `COPILOT_MCP_CACHE` are honored, same rules as the session cache): `cache/<namespace>/` and
-  `tokens/`, directories `0700`, files `0600`, filenames are hashes. Same protection as the artifacts directory —
-  never commit or paste them. Bounded to 512 MiB per namespace and 30 days.
-- **Force a refresh:** pass `refresh: true` to `get_job`, `get_job_logs` or `build_faulted_job_issue`. It skips the
-  cache read and stores the fresh result. `get_job_artifacts` also accepts it, but that tool never reads a cache
-  (it always lists live); there `refresh` only re-downloads files whose local copy already matches.
+  `tokens/`, directories `0700`, files `0600`, filenames are hashes. Never commit or paste them. Bounded to 512 MiB
+  per namespace and 30 days.
+- **Force a refresh:** pass `refresh: true` to `build_faulted_job_issue`. It skips the cache read and stores the fresh
+  result.
 - **Turn it off:** `"copilot.sessionCache": false` disables *all* disk persistence (sessions, tokens, job caches);
   they then live in memory for the process only. Or delete the cache directory at any time.
 - `LOG_LEVEL=debug` logs cache events (`hit-disk`, `hit-memory`, `stored`, `refresh-bypass`) with hashed keys only.
@@ -310,20 +288,14 @@ backend-neutral. Skills/prompts that call the old names must be updated.
 | v1.x | v2.0.0 |
 |------|--------|
 | (no such arg) | `orchestrator: "uipath" \| "apex"` — **required** on every job/queue-level tool; optional on `find_order_queue_items` / `find_stuck_orders` (omitted = every registered backend) |
-| `jobKey` / `jobKeys` (`get_job`, `get_job_logs`, `build_faulted_job_issue`) | `jobId` / `jobIds` |
-| `releaseKey` (`start_job`) | `processId` (UiPath release Key \| Apex workflow uuid, from `list_processes`) |
-| `inputArguments` (`start_job`) | `input` |
+| `jobKey` / `jobKeys` (`build_faulted_job_issue`) | `jobId` / `jobIds` |
 | `queueName` (`list_queue_items`, `add_queue_item`) / `queueDefId` (`list_queue_items`) | `queue` — a portal key/alias or queue id (`list_queue_items`); the exact queue name or id (`add_queue_item`) |
-| `queueDefinitionId` (`list_triggers`) | `queueId` |
 | `txnId` (`delete_queue_item`, `pull_queue_item`) | `itemId` (string; Apex also needs `queueId`) |
 | `crossCheckUipath` (`find_stuck_orders`) | `crossCheck` |
 | `find_order_queue_items` → `jobKeys` | `jobIds: { uipath?: string[], apex?: string[] }` |
 | `find_stuck_orders` → per-order `uipath` | per-order `orchestrator: { backend, verdict, … }` |
-| `get_job_logs` → `videoUrl` | `video` (`{kind:"url"}` on UiPath, `{kind:"artifact"}` on Apex — fetch it with `get_job_artifacts`) |
 | `jobDeepLinkBase` + `{key}` substitution | per-job `link` |
-| `get_job` / `list_jobs` flat job rows | `JobCore` (`id`, `state`, `rawState`, `terminal`, `process`, `queueItem`, `createdAt`/`startedAt`/`endedAt`, `attempt`, `retryOfJobId`, `fault`, `link`, `details`); backend-specific fields live under `details` |
 | tool results `{env, …}` | `{orchestrator, env, …}` |
-| prompt `report-faulted-uipath-jobs` | `report-faulted-jobs` (adds `orchestrator`) |
 | resource `copilot://reference/uipath-folders` | `copilot://reference/orchestrators` |
 
 UiPath `state` values and UiPath fault signatures are unchanged. Apex job statuses are mapped

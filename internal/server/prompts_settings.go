@@ -4,27 +4,26 @@ func settingsPrompts() []promptDef {
 	return []promptDef{
 		{
 			name: "reconcile-settings", title: "Reconcile account settings (prod -> pre-prod)",
-			desc: "Compare an account's settings between prod and pre-prod, then additively add the items prod has but pre-prod is missing.",
+			desc: "Diff an account's settings prod vs pre-prod and additively copy what pre-prod lacks.",
 			args: []promptArg{profileArg()},
 			text: reconcileSettingsText,
 		},
 		{
 			name: "inspect-settings", title: "Inspect one env's account settings",
-			desc: "Fetch and summarize an account's settings from a single env (prod or pre_prod), optionally scoped to a tag.",
+			desc: "Summarize one env's account settings, optionally for one tag.",
 			args: []promptArg{
 				profileArg(),
-				{name: "env", desc: "Env to inspect (prod | pre_prod)", complete: envNames},
-				{name: "tag", desc: "Settings tag to focus on (e.g. 'orders')"},
+				{name: "env", desc: "prod | pre_prod", complete: envNames},
+				{name: "tag", desc: "Settings tag, e.g. 'orders'"},
 			},
 			text: inspectSettingsText,
 		},
 		{
 			name: "send-mcp-feedback", title: "File feedback or a bug on this MCP server",
-			desc: "Turn the user's report about copilot-mcp itself — a bug or general feedback (idea, " +
-				"friction, docs gap) — into a GitHub issue on the server's feedback repo.",
+			desc: "File a bug or feedback about copilot-mcp itself as a GitHub issue.",
 			args: []promptArg{
-				{name: "summary", desc: "One-line summary of the feedback or bug", required: true, minLen: 1},
-				{name: "kind", desc: "bug | feedback (default: feedback)", complete: func() []string { return []string{"bug", "feedback"} }},
+				{name: "summary", desc: "One-line summary", required: true, minLen: 1},
+				{name: "kind", desc: "bug | feedback (default feedback)", complete: func() []string { return []string{"bug", "feedback"} }},
 			},
 			text: sendFeedbackText,
 		},

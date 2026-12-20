@@ -1,6 +1,6 @@
 package copilot
 
-// search_orders / get_order_category_stats domain logic: build the full /orders/filter
+// search_orders domain logic (rows, and countsOnly category stats): build the full /orders/filter
 // request-body contract (reference: the copilot-orders-filter skill, ported from the OSSM
 // referral-report kit) from a friendlier tool-input shape, and map results into slim, non-PHI
 // rows. Read-only. Matches the find_stuck_orders / find_clone_candidates bulk-tool convention (no

@@ -12,19 +12,18 @@ import (
 // registered so they guard each set as it arrives.
 var expectedTools = []string{
 	"find_clone_candidates", "delete_preprod_order", "create_preprod_order", "submit_preprod_order",
-	"build_queue_item", "find_order_queue_items", "pull_queue_item", "list_queue_items", "list_jobs",
-	"get_job_logs", "build_faulted_job_issue", "find_stuck_orders", "diff_settings", "list_setting_sections",
+	"build_queue_item", "find_order_queue_items", "pull_queue_item", "list_queue_items",
+	"build_faulted_job_issue", "find_stuck_orders", "diff_settings", "list_setting_sections",
 	"get_settings", "plan_settings_sync", "apply_settings_sync", "get_order", "search_orders",
-	"get_order_category_stats", "get_order_filter_options", "get_order_audit", "get_login_token", "list_clinics", "doctor", "list_queues", "list_processes",
-	"list_triggers", "get_job", "get_job_artifacts", "add_queue_item", "delete_queue_item", "start_job",
-	"stop_job", "build_mcp_issue",
+	"get_order_filter_options", "get_order_audit", "get_login_token", "list_clinics", "doctor", "list_queues",
+	"add_queue_item", "delete_queue_item", "build_mcp_issue",
 }
 
 // writeTools mutate state (everything else is read-only). apply_settings_sync writes additively to
 // pre-prod only; the orchestrator writes are schema-restricted to pre_prod.
 var writeTools = []string{
 	"delete_preprod_order", "create_preprod_order", "submit_preprod_order", "apply_settings_sync",
-	"add_queue_item", "delete_queue_item", "start_job", "stop_job",
+	"add_queue_item", "delete_queue_item",
 }
 
 // closedWorldTools touch no external service (pure/local); every other tool sets openWorldHint.

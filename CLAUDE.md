@@ -139,12 +139,11 @@ Concepts:
   CloudFront; `username`/`password`; optional `folderByEnv`; `serverUrlByEnv`/`queueUrl` = write-guard limits),
   each of `apiUrl`/`username`/`password` falling back to `APEX_API_URL`/`APEX_USER_NAME`/`APEX_PASSWORD`
   (`config.ResolveApex`).
-- **`orchestrator/faults.go` + `uipath/faults.go` + `apex/faults.go`** (`build_faulted_job_issue` + the
-  `report-faulted-jobs` prompt): turn a faulted job into a ready-to-post GitHub issue payload but **post
-  nothing** — this server holds no GitHub credentials. The prompt drives a **GitHub MCP server connected in the
-  host**. Dedupe is by **fault signature** (`orchestrator.NormalizeError` strips GUIDs/ids/timestamps so
-  recurrences group into one issue). UiPath signatures are byte-identical to the pre-2.0 ones; Apex signatures
-  are `apex:`-prefixed so the two never collide.
+- **`orchestrator/faults.go` + `uipath/faults.go` + `apex/faults.go`** (`build_faulted_job_issue`): turn a faulted
+  job into a ready-to-post GitHub issue payload but **post nothing** — this server holds no GitHub credentials; the
+  caller posts the payload through the host's GitHub tooling. Dedupe is by **fault signature**
+  (`orchestrator.NormalizeError` strips GUIDs/ids/timestamps so recurrences group into one issue). UiPath
+  signatures are byte-identical to the pre-2.0 ones; Apex signatures are `apex:`-prefixed so the two never collide.
 
 ## Invariants (do not break)
 
@@ -154,9 +153,8 @@ Concepts:
   (`internal/server/schema.go`); `profile` is validated against the config at call time by
   `config.ResolveAuth`/`ResolveSupport`. The carve-out is `list_clinics` — it takes `env` but no `profile`,
   because it's the discovery tool that produces the profile → clinicUid mapping. Orchestrator tools
-  (`list_jobs`, `get_job`, `get_job_logs`, `get_job_artifacts`, `build_faulted_job_issue`, `list_queues`,
-  `list_queue_items`, `find_order_queue_items`, `pull_queue_item`, `list_processes`, `list_triggers`,
-  `add_queue_item`, `delete_queue_item`, `start_job`, `stop_job`) also take `env` but **no `profile`** —
+  (`build_faulted_job_issue`, `list_queues`, `list_queue_items`, `find_order_queue_items`, `pull_queue_item`,
+  `add_queue_item`, `delete_queue_item`) also take `env` but **no `profile`** —
   orchestrators authenticate globally. UiPath: `uipath.oauth` (client-credentials, tried first) and/or the
   static `uipath.bearer` PAT (fallback; `resolveBearerToken` in `uipath/auth.go`, the chokepoint every request
   calls). Apex: one login (`apex/session.go`; requests go through `apex/client.go`). Still never default `env`.
@@ -191,18 +189,19 @@ Concepts:
   is a fully separate step: `copilot.SubmitOrder` backs `submit_preprod_order`, the only thing that may submit,
   always explicit. Do NOT expose the raw atoms (create draft / PUT field / process) as tools — the tool
   boundary is the safe transaction, not the HTTP verb.
-- **UiPath writes are dev-clone-only and guarded.** `add_queue_item`, `delete_queue_item`, `start_job`, and
-  `stop_job` (UiPath half in `internal/uipath/actions.go` — the ONLY file that mutates UiPath Orchestrator
+- **UiPath writes are dev-clone-only and guarded.** `add_queue_item` and `delete_queue_item` (UiPath half in
+  `internal/uipath/actions.go` — the ONLY file that mutates UiPath Orchestrator
   state) take a `pre_prod`-only `env` at the schema layer (`preProdOnly()` in
   `internal/server/tools_orchestrator_common.go`, a JSON-schema `const`) AND assert `env == config.PreProd` in
   the domain function (`assertPreProd`). Every posted SpecificContent passes `orchestrator.GuardQueueItemSafety`
   (`orchestrator/safety.go`, pure, unit-tested — the single enforcement point for BOTH orchestrators, also used
   by `build_queue_item`/`pull_queue_item`): IsApproved forced false; non-empty `serverURL`/`queueUrl` must match
   the configured pre-prod values (fails closed when unconfigured); `<TO-FILL>` placeholders rejected.
-  `delete_queue_item` is fetch-first and refuses any item whose Status isn't `New`; `stop_job` is likewise
-  fetch-first (resolving the caller's GUID Key to Orchestrator's numeric Id scoped to the pre-prod folder) and
-  refuses a job whose State is already `Successful`/`Faulted`/`Stopped`. The MCP never repins releases and never
-  creates queues — `list_processes`/`list_queues`/`list_triggers` are the read-side discovery/verification tools
+  `delete_queue_item` is fetch-first and refuses any item whose Status isn't `New`. The domain `StartJob`/`StopJob`
+  keep the same guards (`assertPreProd`; `stopJob` is fetch-first, resolving the caller's GUID Key to Orchestrator's
+  numeric Id scoped to the pre-prod folder, and refuses a job whose State is already `Successful`/`Faulted`/`Stopped`)
+  but no MCP tool reaches them. The MCP never repins releases and never
+  creates queues — `list_queues` is the read-side discovery/verification tool
   (dev-clone queue ids differ from the prod ids in `reference.Portals`). Retries (`uipath/client.go`, as the TS
   client did): a 401 is replayed once with a fresh token and a 429 up to `shared.MaxRateLimitRetries` times after
   `Retry-After`, for **every** method — neither means the request was processed, so replaying a write cannot
@@ -220,17 +219,20 @@ Concepts:
   TS ran under: a slow `POST /jobs` may already have started).
 - **Apex writes are test-folder-only and guarded.** Mirrors the UiPath invariant: schema `preProdOnly()`, domain
   assert (`assertPreProd`), the chokepoint gate, `GuardQueueItemSafety`, and fetch-first refusal
-  (`delete_queue_item` only on `new`; `stop_job` refuses every terminal status including `lost`/`timed_out`), plus
-  a client-side folder proof: `stop_job` refuses a job whose `folder_id` is not the pre_prod folder's, and
-  `delete_queue_item` refuses a `queueId` missing from the pre_prod folder's queue listing (by-id routes are not
-  verified to be folder-scoped server-side). Writes never take a `folder` override. `internal/apex/actions.go` is
+  (`delete_queue_item` only on `new`), plus a client-side folder proof: `delete_queue_item` refuses a `queueId`
+  missing from the pre_prod folder's queue listing (by-id routes are not
+  verified to be folder-scoped server-side). The domain `StopJob` (no MCP tool reaches it) keeps its guards: it
+  refuses every terminal status including `lost`/`timed_out` and a job whose `folder_id` is not the pre_prod
+  folder's. Writes never take a `folder` override.
+  `internal/apex/actions.go` is
   the ONLY file that mutates Apex. Prod and test folders share one deployment and one login, so the folder is the
   only boundary — a bug that drops the gate could write to prod.
 - **`orchestrator` is required on job- and queue-level tools, never defaulted.** The carve-outs are
   `find_order_queue_items` and `find_stuck_orders` (omitted = every registered backend, via
-  `backends.SearchableBackends`) and the Apex-only `get_job_artifacts` (no `orchestrator` arg). **The MCP never
-  deploys, pins, creates Processes or queues, or touches Apex credentials, assets or Action Center.** Artifacts
-  download only under `~/.cache/copilot-mcp/artifacts/` (mode `0700`), never inside a repo.
+  `backends.SearchableBackends`). **The MCP never
+  deploys, pins, creates Processes or queues, or touches Apex credentials, assets or Action Center.** Job work
+  (logs, artifacts, start/stop) is the apex-orchestrator Claude plugin's, not this server's; the domain code for it
+  stays in `internal/apex`, `internal/uipath` and `internal/orchestrator`.
 - **Settings sync is a plan/apply pair — additive, pre-prod-only.** `plan_settings_sync` is READ-ONLY and returns
   the planned actions, each with a stable id (`section:op:typeName:itemName`). `apply_settings_sync` never
   accepts request bodies — it **re-plans server-side** (fresh `Source`s) and executes only the actions selected
@@ -250,18 +252,16 @@ Concepts:
   listing + parsed `job.log`, UiPath RobotLogs + terminal job detail) plus the single-flighted, persisted
   tokens/logins and the Apex folder map. They are memory **and** disk (`<config.CacheDir()>/cache/<ns>/`,
   `tokens/`; dirs 0700, files 0600, filenames are key hashes; 512 MiB per namespace, 30 days) — job logs/outputs
-  are PHI at rest, protected like the artifacts dir. `copilot.sessionCache: false` disables the whole disk tier
+  are PHI at rest, protected like the artifacts dir (`~/.cache/copilot-mcp/artifacts/`, mode `0700`). `copilot.sessionCache: false` disables the whole disk tier
   and token persistence. A value is stored only when a LIVE read in the same call shows the job terminal AND
   settled (5 min; 15 min for Apex `cancelled`/`lost`/`timed_out`); errors, not-found and non-terminal reads are
   never stored; keys include the upstream URL and the RESOLVED folder id; `config.OnReload` flushes the memory
   tier (disk keys are scoped, so stale entries cannot be mis-served). The hit path differs by backend: Apex reads the
   job live every call (`cachedRead` serves a hit only when that live row is settled); UiPath serves a hit with no
   upstream call (terminal states are absorbing; a per-hit read would spend the 100 req/min `Jobs` budget) and makes
-  its light job-state read only on a miss. The cache-consulting read tools (`get_job`, `get_job_logs`,
-  `build_faulted_job_issue`) take an optional `refresh: boolean` that skips cache reads and re-stores the fresh
-  result (`memo.RefreshIf`); keep that arg on any new cache-consulting tool. `get_job_artifacts` also takes
-  `refresh` but never reads a cache (it always calls the raw `listArtifacts`); there it only forces a re-download
-  past the sidecar match.
+  its light job-state read only on a miss. The cache-consulting read tool (`build_faulted_job_issue`) takes an
+  optional `refresh: boolean` that skips cache reads and re-stores the fresh
+  result (`memo.RefreshIf`); keep that arg on any new cache-consulting tool.
   Write paths and fetch-first guards call the raw functions
   (`apex.getJob`/`listQueues`/`listWorkflows`/`getQueueItem`, `uipath.FetchJobByKey`/`GetQueueItem`) — never a
   cached wrapper. Do not add a cache without reading `docs/concurrency-and-caching.md` (it lists what must never

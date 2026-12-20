@@ -15,9 +15,10 @@ a cached read. The one replay is `transport`'s single re-login on a 401 (any met
 credentials, so nothing ran); a sweep must not flag it.
 
 `internal/apex/actions.go` is the ONLY file that mutates Apex (`AddQueueItem`, `DeleteQueueItem`, `StartJob`,
-`StopJob` on `backend`). All four are `pre_prod`-only at the schema layer (`preProdOnly()` in
-`internal/server/tools_orchestrator_common.go`, a JSON-schema `const`) AND assert `env == config.PreProd` in
-the domain function (`assertPreProd`). Every posted `specific_content` passes
+`StopJob` on `backend`). All four assert `env == config.PreProd` in the domain function
+(`assertPreProd`); the two with MCP tools (`add_queue_item`, `delete_queue_item`) are also `pre_prod`-only at the
+schema layer (`preProdOnly()` in `internal/server/tools_orchestrator_common.go`, a JSON-schema `const`). No MCP
+tool reaches `StartJob`/`StopJob` (job work goes through the apex-orchestrator plugin). Every posted `specific_content` passes
 `orchestrator.GuardQueueItemSafety` in `SafetyPreProdPost` mode (IsApproved forced false; non-empty
 `serverURL`/`queueUrl` must match the configured pre-prod values, failing closed when unset; `<TO-FILL>`
 rejected, including inside native arrays/objects). `DeleteQueueItem` is fetch-first and refuses unless the

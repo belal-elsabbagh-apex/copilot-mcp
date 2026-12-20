@@ -95,25 +95,24 @@ func InstallLogging() {
 // tool fail cryptically. Config loading itself stays lazy and is retried on each call, so setup
 // completes without a restart.
 func buildInstructions() string {
-	const base = "EHR Copilot order operations + orchestrator (UiPath and Apex) execution analysis. " +
-		"Every Copilot tool requires an explicit env (prod | pre_prod) and a profile from the config — never assume either. " +
-		"Every job- or queue-level orchestrator tool also requires an explicit `orchestrator` (uipath | apex); only " +
-		"find_order_queue_items and find_stuck_orders may omit it (omitted = every configured backend), and " +
-		"get_job_artifacts is Apex-only. An order can run on either orchestrator and which one is decided outside this " +
-		"server, so look where the item actually sits. Job ids are GUIDs on both — pass them with the right `orchestrator`.\n\n" +
-		"PROD IS READ-ONLY BY DESIGN. This server cannot mutate prod: every write path — order minting/deletes, " +
-		"settings sync, queue-item posts/deletes, job starts/stops — targets pre-prod only (the UiPath dev-clone folder, " +
-		"the Apex 'Authorization Test' folder), enforced at the tool schema AND asserted again in the domain layer " +
-		"(Apex also at its HTTP chokepoint). Posted queue items additionally pass a safety guard (IsApproved forced " +
-		"false, callback URLs pinned to pre-prod). Reading prod is normal and safe; " +
-		"never work around a pre-prod-only refusal — it is the design, not a bug.\n\n" +
-		"FEEDBACK: when a tool fails for a reason that looks like a bug in this server (not bad input, config, or an " +
-		"upstream HTTP error), the error payload includes a `reportIssue` block with a prefilled GitHub new-issue URL " +
-		"(carries only the tool name, error message, and server version — no args or credentials). Surface that link " +
-		"to the user or open the issue directly so the bug gets reported; expected/user-actionable failures carry no such block. " +
-		"The user can also ask to file a bug or general feedback about this server at any time — no failure required: " +
-		"use build_mcp_issue (or the send-mcp-feedback prompt) to compose the issue, then post it via the host's GitHub tooling or hand over the prefilled URL.\n\n" +
-		"Stable facts (portals, orchestrator folders/labels, schemas, safety rules, config guide) are resources under copilot://."
+	const base = "EHR Copilot orders plus UiPath/Apex orchestrator job analysis.\n" +
+		"- Copilot tools need an explicit env (prod | pre_prod) and a config profile; never assume either.\n" +
+		"- Queue-level orchestrator tools and build_faulted_job_issue need an explicit `orchestrator` (uipath | " +
+		"apex); only find_order_queue_items and find_stuck_orders may omit it (omitted = every configured " +
+		"backend). Job ids are GUIDs on both: pass the matching `orchestrator`. Which orchestrator runs an order " +
+		"is decided outside this server, so look where its queue item sits. On orchestrator tools env selects " +
+		"the folder (copilot://reference/orchestrators). Job detail, logs, artifacts, starts and stops are not " +
+		"tools here; for Apex jobs use the apex-orchestrator plugin.\n\n" +
+		"PROD IS READ-ONLY BY DESIGN. Every write (order mint/submit/delete, settings sync, queue-item " +
+		"post/delete) targets pre-prod only (UiPath 'Authorization Dev Clone', Apex " +
+		"'Authorization Test'), enforced in the tool schema and again in the domain layer. Posted queue items " +
+		"get IsApproved forced false and callback URLs pinned to pre-prod. Never work around a pre-prod-only " +
+		"refusal: it is the design, not a bug.\n\n" +
+		"FEEDBACK: an error that looks like a bug in this server carries a `reportIssue` block with a " +
+		"prefilled GitHub issue URL (tool name, error and version only); surface it or file it. To file a " +
+		"bug or feedback at any time, use build_mcp_issue or the send-mcp-feedback prompt.\n\n" +
+		"Stable facts (portals, orchestrator folders and state labels, schemas, safety rules, config guide) " +
+		"are copilot:// resources."
 	cfg := config.Status()
 	if cfg.OK {
 		return base
@@ -122,8 +121,7 @@ func buildInstructions() string {
 	if detail == "" {
 		detail = "no config found"
 	}
-	return base + "\n\nNO CONFIG IS LOADED — every tool will fail until one is provided (" + detail + ").\n" +
-		"To set this server up: read the copilot://reference/config-guide resource, ask the user for the credential/token values (never invent them), " +
-		"write the JSON config file it describes, then call the doctor tool to verify connectivity. " +
-		"The config is re-read on the next call — no restart needed."
+	return base + "\n\nNO CONFIG IS LOADED (" + detail + "); every tool fails until one exists. To set up: " +
+		"read copilot://reference/config-guide, ask the user for the credential values (never invent them), " +
+		"write the config file, then call the doctor tool. The config is re-read on the next call; no restart."
 }

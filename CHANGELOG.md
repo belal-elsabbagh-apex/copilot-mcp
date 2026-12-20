@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-20
+
+### Added
+
+- **`search_orders` `countsOnly`**: an optional boolean (default `false`). With `countsOnly: true` the tool returns the
+  BE's per-folder counts (For Review, PCP Notes, Processing, Archived, with sub-buckets) for the same filter instead of
+  rows, plus a top-level `resolved` when names were resolved. Passing `pageSize`, `pageNumber` or `sort` with it is an
+  error.
+
+### Changed
+
+- **Tool, parameter and prompt descriptions and the `initialize` instructions are shorter** (about 36% fewer tokens in
+  `tools/list` plus the instructions). No schema change.
+- **`build_faulted_job_issue` `labels` description** now says the default is `<orchestrator>-fault`.
+
+### Removed
+
+- **`get_order_category_stats`**: use `search_orders` with `countsOnly: true`.
+- **The job tools `get_job`, `get_job_logs`, `get_job_artifacts`, `list_jobs`, `start_job`, `stop_job`,
+  `list_processes` and `list_triggers`**: use the apex-orchestrator Claude plugin for Apex job work (UiPath job reads have no replacement here). The server now
+  registers 26 tools (was 35). `build_faulted_job_issue` stays and still takes `refresh`; `find_stuck_orders`
+  `crossCheck` still correlates jobs.
+- **The prompts `diagnose-order`, `triage-stuck-orders` and `report-faulted-jobs`.** The remaining prompts are
+  `clone-and-verify-order`, `reconcile-settings`, `inspect-settings` and `send-mcp-feedback`.
+
 ## [3.6.0] - 2026-12-16
 
 ### Added
