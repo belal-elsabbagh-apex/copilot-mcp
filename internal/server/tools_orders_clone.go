@@ -13,9 +13,9 @@ import (
 // ---- find_clone_candidates -------------------------------------------------
 
 type findCloneCandidatesArgs struct {
-	Profile   string `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"Max candidates to return"`
-	ScanPages int    `json:"scanPages,omitempty" jsonschema:"Pages of 50 recent orders to scan"`
+	Profile   string `json:"profile" jsonschema:"Config profile"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Max candidates"`
+	ScanPages int    `json:"scanPages,omitempty" jsonschema:"Pages of 50 orders to scan"`
 }
 
 // cloneCandidate is the summary of a prod order that will clone to forReview.

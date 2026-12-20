@@ -18,10 +18,10 @@ import (
 func init() { addToolSet(registerOrchestratorQueueTools) }
 
 type buildQueueItemArgs struct {
-	OrderUID     string                    `json:"orderUid" jsonschema:"Order UID to fetch (must exist in the chosen env)"`
-	Env          config.Env                `json:"env" jsonschema:"Which env the order lives in; drives fetch + token + serverURL (required)"`
-	Profile      string                    `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
-	Orchestrator orchestrator.Orchestrator `json:"orchestrator" jsonschema:"Which orchestrator: uipath | apex (required)"`
+	OrderUID     string                    `json:"orderUid" jsonschema:"Order UID (must exist in env)"`
+	Env          config.Env                `json:"env" jsonschema:"Copilot env of the order; also sets the token and serverURL"`
+	Profile      string                    `json:"profile" jsonschema:"Config profile"`
+	Orchestrator orchestrator.Orchestrator `json:"orchestrator" jsonschema:"Orchestrator"`
 	AutomationID string                    `json:"automationId,omitempty"`
 }
 
@@ -32,12 +32,12 @@ type buildQueueItemOut struct {
 }
 
 type findOrderArgs struct {
-	OrderUID               string                    `json:"orderUid" jsonschema:"Copilot orderUid to correlate"`
-	Env                    config.Env                `json:"env" jsonschema:"Selects the orchestrator's folder: UiPath prod='Authorization', pre_prod='Authorization Dev Clone'; Apex prod='Authorization', pre_prod='Authorization Test' (required)"`
-	Orchestrator           orchestrator.Orchestrator `json:"orchestrator,omitempty" jsonschema:"Search only this orchestrator (uipath | apex); omit to search every orchestrator"`
+	OrderUID               string                    `json:"orderUid" jsonschema:"Copilot order UID"`
+	Env                    config.Env                `json:"env" jsonschema:"Env; selects each orchestrator's folder"`
+	Orchestrator           orchestrator.Orchestrator `json:"orchestrator,omitempty" jsonschema:"Search only this orchestrator; omit for all"`
 	Folder                 string                    `json:"folder,omitempty"`
-	Since                  string                    `json:"since,omitempty" jsonschema:"ISO lower bound on the queue item's creation time — pass the order's creationDate from get_order; each orchestrator retries without the bound if nothing matches"`
-	Top                    int                       `json:"top,omitempty" jsonschema:"Max queue items per orchestrator"`
+	Since                  string                    `json:"since,omitempty" jsonschema:"ISO floor on item creation: pass the order's creationDate (get_order); retried without it if nothing matches"`
+	Top                    int                       `json:"top,omitempty" jsonschema:"Max items per orchestrator"`
 	IncludeSpecificContent bool                      `json:"includeSpecificContent,omitempty"`
 }
 
@@ -48,12 +48,12 @@ type findOrderOut struct {
 }
 
 type pullQueueItemArgs struct {
-	Orchestrator orchestrator.Orchestrator `json:"orchestrator" jsonschema:"Which orchestrator: uipath | apex (required)"`
-	Env          config.Env                `json:"env,omitempty" jsonschema:"Folder/env; UiPath derives it from the URL's fid when a url is given, otherwise required"`
-	URL          string                    `json:"url,omitempty" jsonschema:"UiPath only: Orchestrator queue-item URL (copy from the UI; fid + item id are parsed out)"`
-	QueueID      string                    `json:"queueId,omitempty" jsonschema:"Apex: the queue's id (from list_queues); UiPath derives the queue from the item"`
-	ItemID       string                    `json:"itemId,omitempty" jsonschema:"Queue item id (UiPath numeric id as a string | Apex uuid); use instead of url"`
-	FolderID     string                    `json:"folderId,omitempty" jsonschema:"UiPath: numeric folder id (OrganizationUnitId) override when no url is given"`
+	Orchestrator orchestrator.Orchestrator `json:"orchestrator" jsonschema:"Orchestrator"`
+	Env          config.Env                `json:"env,omitempty" jsonschema:"Env; UiPath derives it from url when given"`
+	URL          string                    `json:"url,omitempty" jsonschema:"UiPath queue-item URL copied from the UI"`
+	QueueID      string                    `json:"queueId,omitempty" jsonschema:"Apex queue id (list_queues)"`
+	ItemID       string                    `json:"itemId,omitempty" jsonschema:"Queue item id (UiPath numeric, Apex uuid)"`
+	FolderID     string                    `json:"folderId,omitempty" jsonschema:"UiPath numeric folder id override (without url)"`
 }
 
 type pullQueueItemOut struct {
@@ -73,15 +73,11 @@ func validateURL(raw string) error {
 func registerOrchestratorQueueTools(s *Server) {
 	addTool(s, &mcp.Tool{
 		Name:        "build_queue_item",
-		Title:       "Build an orchestrator queue-item request from an order",
+		Title:       "Build a queue item from an order",
 		Annotations: readOnlyHints(true), // BUILD ONLY — fetches an order, never POSTs
-		Description: "Fetch an EHR Copilot order (prod or pre-prod) and build the queue-item request payload for " +
-			"the chosen orchestrator from its details. BUILD ONLY — never POSTs to the orchestrator; " +
-			"submit it yourself (for UiPath, to meta.postUrl with your own Orchestrator bearer token — see " +
-			"notes; or hand payload.itemData's Name/Reference/SpecificContent to add_queue_item). " +
-			"IsApproved is always false. The payload's wire format is the orchestrator's own: UiPath " +
-			"carries the array fields and callbackContext as JSON strings, Apex keeps native types. " +
-			"Returns {payload, notes, meta}.",
+		Description: "Build, never post, the chosen orchestrator's queue-item request for an order, in that " +
+			"orchestrator's wire format, with IsApproved false. Post it with add_queue_item (its " +
+			"description maps the fields) or, for UiPath, yourself to meta.postUrl (see notes).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in buildQueueItemArgs) (any, error) {
 		built, err := withHeartbeat(ctx, req, "building queue item", heartbeatEvery, func() (queueitem.BuiltQueueItem, error) {
 			return queueitem.Build(ctx, in.OrderUID, queueitem.Opts{Profile: in.Profile, Env: in.Env, AutomationID: in.AutomationID})
@@ -107,38 +103,21 @@ func registerOrchestratorQueueTools(s *Server) {
 		return buildQueueItemOut{p.Payload, slices.Concat(built.Notes, p.Notes), meta}, nil
 	},
 		MinLen("orderUid", 8), envEnum(), MinLen("profile", 1), orchestratorEnum(), MinLen("automationId", 1),
-		// The descriptions quote `profile` / `orchestrator` in backticks, which a struct tag cannot hold.
-		describe("automationId", "The account's real automation id (from its orchestrator asset). Usually unnecessary — "+
-			"when omitted, it's resolved from `profile` against the known account table; only "+
-			"needed to override that or for an account not yet in the table (falls back to a "+
-			"placeholder random UUID + warning note in that case)."),
+		// The description quotes `profile` in backticks, which a struct tag cannot hold.
+		describe("automationId", "Automation id override; by default resolved from `profile`. An unknown "+
+			"account gets a placeholder UUID and a warning note."),
 	)
 
 	addTool(s, &mcp.Tool{
 		Name:        "find_order_queue_items",
-		Title:       "Find the queue item(s) a Copilot order flowed through",
+		Title:       "Find an order's queue items and jobs",
 		Annotations: readOnlyHints(true),
-		Description: "Given a Copilot orderUid, find the orchestrator queue item(s) it flowed through and the " +
-			"job ids that ran them — every order flows through a queue item carrying the orderUid and " +
-			"its job(s), so this reaches faulted/still-running consumer jobs an OutputArguments scan " +
-			"can't. Omit `orchestrator` to search EVERY orchestrator (uipath | apex) in parallel: routing " +
-			"is decided per portal outside this repo, so where the item actually sits is the truth. Each " +
-			"orchestrator fails independently into `searchErrors` without losing the others' items. " +
-			"`folder` is accepted only together with an explicit `orchestrator`. READ-ONLY. The item's " +
-			"full specificContent is returned deliberately, in full (member/clinical fields visible) — " +
-			"the point is divergence analysis: comparing what Copilot actually sent against the order " +
-			"record from get_order. Only the JWT `token` is redacted (a live credential, opaque, useless " +
-			"for divergence). Feed `jobIds[<orchestrator>]` into get_job's jobIds with THAT orchestrator " +
-			"and includeLogDigest=true to diagnose every run and retry in one call per orchestrator " +
-			"(Apex lists every attempt of a retried item). `count === 0` with no `searchErrors` means the " +
-			"order never reached any searched orchestrator; with `searchErrors` it is inconclusive for " +
-			"the failed ones. `jobIds[o]: []` with items present means queued but not yet picked up by a " +
-			"worker. Env picks each orchestrator's folder (see copilot://reference/orchestrators). " +
-			"`since` narrows the queue-item search (each orchestrator retries unbounded if nothing " +
-			"matches) — pass the order's creationDate from get_order. Returns {orderUid, env, count, " +
-			"jobIds:{<orchestrator>:string[]}, items:QueueItemCore[] (newest first), searched, " +
-			"backends:{<orchestrator>:{folder,searchMode,scanned}}, notes? (prefixed '<orchestrator>: '), " +
-			"searchErrors?:{<orchestrator>:string}}.",
+		Description: "Find the queue items a Copilot order flowed through and the jobs that ran them, on one " +
+			"orchestrator or, with `orchestrator` omitted, all of them in parallel; a failing orchestrator " +
+			"lands in searchErrors without hiding the others. Returns full specificContent (PHI; only the " +
+			"token is redacted) to compare what Copilot sent with get_order. jobIds[<orchestrator>] lists " +
+			"every run and retry of the items. count 0 without searchErrors: the order never reached an " +
+			"orchestrator. Items with empty jobIds: queued, not picked up yet.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in findOrderArgs) (any, error) {
 		bs, err := backends.SelectBackends(in.Orchestrator, in.Folder)
 		if err != nil {
@@ -157,21 +136,15 @@ func registerOrchestratorQueueTools(s *Server) {
 	},
 		MinLen("orderUid", 8), envEnum(), orchestratorEnum(), Range("top", 1, 500), Default("top", 50),
 		Default("includeSpecificContent", true),
-		describe("folder", "Explicit folder override for the one orchestrator named by `orchestrator` (wins "+
-			"over env); refused without `orchestrator`"),
+		describe("folder", "Folder override for the one `orchestrator` named (wins over env); refused without it"),
 	)
 
 	addTool(s, &mcp.Tool{
 		Name:        "pull_queue_item",
 		Title:       "Pull a queue item as a test payload",
 		Annotations: readOnlyHints(true),
-		Description: "Fetch a single orchestrator queue item and return its specificContent as a ready-to-run " +
-			"test payload, mapped to its portal. READ-ONLY. IsApproved is ALWAYS forced false so a test " +
-			"run can never submit a real auth. UiPath: pass `url` (an Orchestrator queue-item URL — env " +
-			"is derived from its fid) or `itemId` + `env` (+ optional `folderId`). Apex: pass `env` + " +
-			"`queueId` + `itemId`. Returns {orchestrator, env, item:QueueItemCore (specificContent " +
-			"present), portal:{matched,key,portalDir,buildArtifact,family}, isApprovedForced, " +
-			"suggestedFilename, queueNameError?}.",
+		Description: "Fetch one queue item as a ready-to-run test payload mapped to its portal, with " +
+			"IsApproved forced false. UiPath: `url`, or itemId + env (+ folderId). Apex: env + queueId + itemId.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in pullQueueItemArgs) (any, error) {
 		if in.URL != "" {
 			if err := validateURL(in.URL); err != nil {

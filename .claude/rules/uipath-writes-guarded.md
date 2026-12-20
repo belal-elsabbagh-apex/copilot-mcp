@@ -4,9 +4,10 @@ files: internal/uipath/actions.go, internal/uipath/backend_writes.go, internal/o
 ---
 
 `internal/uipath/actions.go` is the ONLY file that mutates UiPath Orchestrator state, via
-`addQueueItem`, `deleteQueueItem`, `startJob`, and `stopJob` (exposed through `backend_writes.go`). All four
-are `pre_prod`-only at the schema layer (`preProdOnly()`, `internal/server/tools_orchestrator_common.go`) AND
-assert `env == config.PreProd` again in the domain function (`assertPreProd`) — dev-clone only, defense in depth.
+`addQueueItem`, `deleteQueueItem`, `startJob`, and `stopJob` (exposed through `backend_writes.go`). The two MCP tools
+that reach it, `add_queue_item` and `delete_queue_item`, are `pre_prod`-only at the schema layer (`preProdOnly()`,
+`internal/server/tools_orchestrator_common.go`); all four functions assert `env == config.PreProd` again in the
+domain function (`assertPreProd`) — dev-clone only, defense in depth. No MCP tool calls `startJob` or `stopJob`.
 
 Every posted `SpecificContent` passes `orchestrator.GuardQueueItemSafety` (`internal/orchestrator/safety.go`,
 pure, unit-tested — the single enforcement point for BOTH orchestrators, also used by
@@ -24,9 +25,9 @@ the raw, uncached calls — never `readcache.go`. UiPath writes are retried on a
 like reads — neither means the request was processed, so a replay cannot double-post — and never on a network
 error (`request` in `internal/uipath/client.go`).
 
-The MCP never repins releases and never creates queues. `list_processes`/`list_queues`/
-`list_triggers` are read-only discovery/verification tools — dev-clone queue ids differ from
-the prod ids in `reference.Portals`, so verification must go through these, not assumption.
+The MCP never repins releases and never creates queues. `list_queues` is a read-only discovery/verification tool —
+dev-clone queue ids differ from
+the prod ids in `reference.Portals`, so verification must go through it, not assumption.
 
 **Why:** a queue item that reaches Orchestrator with `IsApproved=true` or a prod callback URL
 can trigger a real automation run against real patient data.

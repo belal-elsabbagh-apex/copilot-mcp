@@ -16,8 +16,8 @@ func init() { addToolSet(registerSessionTools) }
 // ---- get_login_token -------------------------------------------------------
 
 type getLoginTokenArgs struct {
-	Env     config.Env `json:"env" jsonschema:"Which env to log into (required)"`
-	Profile string     `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
+	Env     config.Env `json:"env" jsonschema:"Copilot env"`
+	Profile string     `json:"profile" jsonschema:"Config profile"`
 }
 
 func getLoginToken(ctx context.Context, req *mcp.CallToolRequest, in getLoginTokenArgs) (any, error) {
@@ -40,7 +40,7 @@ func getLoginToken(ctx context.Context, req *mcp.CallToolRequest, in getLoginTok
 // ---- list_clinics ----------------------------------------------------------
 
 type listClinicsArgs struct {
-	Env config.Env `json:"env" jsonschema:"Which env to list clinics for (required)"`
+	Env config.Env `json:"env" jsonschema:"Copilot env"`
 }
 
 type clinicRow struct {
@@ -89,11 +89,9 @@ func registerSessionTools(s *Server) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_login_token",
 		Title: "Get a Copilot BE login token",
-		Description: "Return the Copilot BE session JWT for a profile + env. In support-account envs " +
-			"that is the post-switch-clinic, clinic-scoped token with the activeClinicId it is " +
-			"pinned to; otherwise it is the direct login token. A cached session is reused rather " +
-			"than re-logging in. READ-ONLY — authenticates only, never reads or writes order data. " +
-			"Returns {env, profile, mode, clinicUid, activeClinicId, token}.",
+		Description: "Return the Copilot BE session JWT for a profile and env; in support mode, the " +
+			"clinic-scoped post-switch token and its activeClinicId. Reuses a cached session and reads no " +
+			"order data.",
 		Annotations: readOnlyHints(true),
 	}, getLoginToken,
 		Enum("env", config.Envs...),
@@ -102,12 +100,10 @@ func registerSessionTools(s *Server) {
 
 	addTool(s, &mcp.Tool{
 		Name:  "list_clinics",
-		Title: "List the clinics the support account can switch into",
-		Description: "List the clinics the support account can switch into, with the config profile each one " +
-			"is already mapped to (profile:null = unmapped). Use it to fill " +
-			"copilot.profiles.<name>.<env>.clinicUid. Requires copilot.support.<env> (support-account " +
-			"auth — today prod only); takes no profile, because it is what produces the profile -> " +
-			"clinicUid mapping. READ-ONLY. Returns {env, clinics}.",
+		Title: "List the support account's clinics",
+		Description: "List the clinics the support account can switch into, with the profile each maps to " +
+			"(null = unmapped), to fill copilot.profiles.<name>.<env>.clinicUid. Needs " +
+			"copilot.support.<env>; takes no profile.",
 		Annotations: readOnlyHints(true),
 	}, listClinics,
 		Enum("env", config.Envs...),

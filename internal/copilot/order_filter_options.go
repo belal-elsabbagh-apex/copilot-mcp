@@ -1,6 +1,6 @@
 package copilot
 
-// The values search_orders / get_order_category_stats filters resolve against: the account's
+// The values search_orders filters resolve against: the account's
 // locations, insurance names, order types, urgencies and its speciality -> facility -> affiliate
 // tree, exactly what the Copilot FE offers. The BE matches names exactly (case-insensitive) and
 // answers an unknown location, insurance or order type with a silent zero, and it has no speciality

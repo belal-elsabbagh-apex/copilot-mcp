@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -244,6 +245,35 @@ func TestPreprodWriteToolsTakeNoEnvArgument(t *testing.T) {
 		valid["env"] = "prod"
 		if accepts(t, r, valid) {
 			t.Errorf("%s: accepted an env argument", name)
+		}
+	}
+}
+
+func TestSearchOrdersCountsOnlyReturnsTheCategoryStatsInsteadOfRows(t *testing.T) {
+	be := useFakeBE(t, func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
+		if r.URL.Path == "/api/v1/orders/category/stats" {
+			_, _ = w.Write([]byte(`{"For Review":{"new":2}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	cs, _ := connect(t, New("test"))
+
+	res := callTool(t, cs, "search_orders", map[string]any{"env": "pre_prod", "profile": "ossm", "countsOnly": true})
+	if res.IsError || !strings.Contains(resultText(t, res), `"For Review"`) {
+		t.Fatalf("result = %q (isError=%v), want the BE's per-folder counts", resultText(t, res), res.IsError)
+	}
+	if be.requests("/api/v1/orders/category/stats") != 1 || be.requests("/api/v1/orders/filter") != 0 {
+		t.Errorf("requests = %v, want one category/stats call and no row search", be.paths)
+	}
+}
+
+func TestSearchOrdersCountsOnlyRefusesPagingAndSort(t *testing.T) {
+	for name, extra := range map[string]m{"pageSize": {"pageSize": 10}, "pageNumber": {"pageNumber": 2}, "sort": {"sort": "orderDate:asc"}} {
+		args := m{"env": "pre_prod", "profile": "ossm", "countsOnly": true}
+		maps.Copy(args, extra)
+		if got := callError(t, "search_orders", args); !strings.Contains(got, "countsOnly takes no pageSize, pageNumber or sort") {
+			t.Errorf("%s: error = %s", name, got)
 		}
 	}
 }

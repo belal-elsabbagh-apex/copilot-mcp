@@ -28,10 +28,6 @@ func preProdOnly() Patch {
 	return OnProp("env", func(s *jsonschema.Schema) { s.Const = new(any(string(config.PreProd))) })
 }
 
-func positiveInt() func(*jsonschema.Schema) {
-	return func(s *jsonschema.Schema) { s.ExclusiveMinimum = new(float64(0)) }
-}
-
 // backendOf is the backend serving o. The schema enum already refuses unknown values, so a nil
 // here is a wiring bug, not user input.
 func backendOf(o orchestrator.Orchestrator) (orchestrator.Backend, error) {

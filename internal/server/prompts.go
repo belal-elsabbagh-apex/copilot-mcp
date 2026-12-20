@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
-	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/orchestrator"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -34,18 +33,10 @@ type promptDef struct {
 
 func envNames() []string { return []string{string(config.Prod), string(config.PreProd)} }
 
-func orchestratorNames() []string {
-	names := make([]string, len(orchestrator.Orchestrators))
-	for i, o := range orchestrator.Orchestrators {
-		names[i] = string(o)
-	}
-	return names
-}
-
 // profileArg is the required credential-profile argument shared by most prompts.
 func profileArg() promptArg {
 	return promptArg{
-		name: "profile", desc: "Credential profile / account name from config (required)",
+		name: "profile", desc: "Config profile",
 		required: true, minLen: 1, complete: config.ListProfiles,
 	}
 }

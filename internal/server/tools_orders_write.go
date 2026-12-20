@@ -15,8 +15,8 @@ func init() { addToolSet(registerOrderWriteTools) }
 // ---- delete_preprod_order --------------------------------------------------
 
 type deletePreprodOrderArgs struct {
-	UIDs    []string `json:"uids" jsonschema:"Pre-prod orderUid(s) to delete"`
-	Profile string   `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
+	UIDs    []string `json:"uids" jsonschema:"Pre-prod order UIDs"`
+	Profile string   `json:"profile" jsonschema:"Config profile"`
 }
 
 type deleteResult struct {
@@ -69,22 +69,22 @@ type icdCodeArg struct {
 }
 
 type createPreprodOrderArgs struct {
-	Profile             string       `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
-	PatientName         string       `json:"patientName" jsonschema:"Patient name, 'Last, First' preferred"`
-	PatientBirthDate    string       `json:"patientBirthDate" jsonschema:"Patient DOB (MM/DD/YYYY or ISO)"`
-	PatientPhoneNumber  string       `json:"patientPhoneNumber,omitempty" jsonschema:"Patient phone (normalized; dummy used when omitted)"`
-	InsuranceName       string       `json:"insuranceName" jsonschema:"Insurance name — must be activated on the pre-prod tenant"`
+	Profile             string       `json:"profile" jsonschema:"Config profile"`
+	PatientName         string       `json:"patientName" jsonschema:"'Last, First' preferred"`
+	PatientBirthDate    string       `json:"patientBirthDate" jsonschema:"DOB, MM/DD/YYYY or ISO"`
+	PatientPhoneNumber  string       `json:"patientPhoneNumber,omitempty" jsonschema:"Phone (a dummy when omitted)"`
+	InsuranceName       string       `json:"insuranceName" jsonschema:"Must be activated on the pre-prod tenant"`
 	InsuranceMemberID   string       `json:"insuranceMemberId,omitempty" jsonschema:"Member id"`
-	TypeUID             string       `json:"typeUid" jsonschema:"PRE-PROD order type uid (see get_settings)"`
-	OrderNamesUIDs      []string     `json:"orderNamesUids" jsonschema:"PRE-PROD order name uid(s) — auto-seed CPTs; set BEFORE speciality/provider"`
-	SpecialityUID       string       `json:"specialityUid,omitempty" jsonschema:"PRE-PROD speciality uid"`
-	ReferredFacilityUID string       `json:"referredFacilityUid,omitempty" jsonschema:"PRE-PROD referred facility uid"`
-	ReferredProviderUID string       `json:"referredProviderUid,omitempty" jsonschema:"PRE-PROD referred provider uid (referral orders)"`
-	Location            string       `json:"location,omitempty" jsonschema:"Clinic location string"`
-	AppointmentDate     string       `json:"appointmentDate,omitempty" jsonschema:"Appointment date (MM/DD/YYYY or ISO)"`
-	ICDCodes            []icdCodeArg `json:"icdCodes,omitempty" jsonschema:"ICD codes to set after the note upload"`
+	TypeUID             string       `json:"typeUid" jsonschema:"Pre-prod order type uid"`
+	OrderNamesUIDs      []string     `json:"orderNamesUids" jsonschema:"Pre-prod order name uids (they seed the CPTs)"`
+	SpecialityUID       string       `json:"specialityUid,omitempty" jsonschema:"Pre-prod speciality uid"`
+	ReferredFacilityUID string       `json:"referredFacilityUid,omitempty" jsonschema:"Pre-prod referred facility uid"`
+	ReferredProviderUID string       `json:"referredProviderUid,omitempty" jsonschema:"Pre-prod referred provider uid (referral orders)"`
+	Location            string       `json:"location,omitempty" jsonschema:"Clinic location"`
+	AppointmentDate     string       `json:"appointmentDate,omitempty" jsonschema:"MM/DD/YYYY or ISO"`
+	ICDCodes            []icdCodeArg `json:"icdCodes,omitempty" jsonschema:"ICD codes"`
 	Retro               bool         `json:"retro,omitempty" jsonschema:"Retro flag"`
-	PlaceOfService      string       `json:"placeOfService,omitempty" jsonschema:"Place of service — applied LAST, post-forReview"`
+	PlaceOfService      string       `json:"placeOfService,omitempty" jsonschema:"Place of service (applied last, after forReview)"`
 }
 
 func (s *Server) createPreprodOrder(ctx context.Context, req *mcp.CallToolRequest, a createPreprodOrderArgs) (any, error) {
@@ -149,8 +149,8 @@ func (s *Server) createPreprodOrder(ctx context.Context, req *mcp.CallToolReques
 // ---- submit_preprod_order --------------------------------------------------
 
 type submitPreprodOrderArgs struct {
-	Profile  string `json:"profile" jsonschema:"Credential profile / account name from config (required)"`
-	OrderUID string `json:"orderUid" jsonschema:"PRE-PROD orderUid to submit (must be at forReview)"`
+	Profile  string `json:"profile" jsonschema:"Config profile"`
+	OrderUID string `json:"orderUid" jsonschema:"Pre-prod order UID at forReview"`
 }
 
 func (s *Server) submitPreprodOrder(ctx context.Context, _ *mcp.CallToolRequest, in submitPreprodOrderArgs) (any, error) {
@@ -182,10 +182,8 @@ func registerOrderWriteTools(s *Server) {
 	addTool(s, &mcp.Tool{
 		Name:  "find_clone_candidates",
 		Title: "Find cloneable prod orders",
-		Description: "Scan the most recent PROD orders and return only the ones that will actually clone to forReview — " +
-			"i.e. they have a referredFacility, orderType, and orderNames. Orders missing those (common for " +
-			"recent PCP-notes / order-only entries) get stuck 'incomplete' and are filtered out. Use this to " +
-			"pick good uids before cloning via the clone-and-verify-order prompt.",
+		Description: "Scan recent PROD orders and return those that will clone to forReview (they have a " +
+			"referred facility, order type and order names). Use before the clone-and-verify-order prompt.",
 		Annotations: readOnlyHints(true),
 	}, findCloneCandidates,
 		MinLen("profile", 1),
@@ -194,10 +192,9 @@ func registerOrderWriteTools(s *Server) {
 	)
 
 	addTool(s, &mcp.Tool{
-		Name:  "delete_preprod_order",
-		Title: "Delete pre-prod order(s)",
-		Description: "Delete one or more orders from the PRE-PROD tenant via DELETE /api/v1/orders/{uid}. " +
-			"Use to clean up junk or incomplete clones. PRE-PROD ONLY — never targets prod.",
+		Name:        "delete_preprod_order",
+		Title:       "Delete pre-prod orders",
+		Description: "Delete pre-prod orders, e.g. junk or incomplete clones.",
 		// destructive: deletes orders; idempotent: re-deleting an already-gone uid is a no-op.
 		Annotations: writeHints(true, true),
 	}, s.deletePreprodOrder,
@@ -207,20 +204,13 @@ func registerOrderWriteTools(s *Server) {
 
 	addTool(s, &mcp.Tool{
 		Name:  "create_preprod_order",
-		Title: "Mint a pre-prod order from an explicit spec",
-		Description: "Create a fresh order in the PRE-PROD tenant from explicit data (to clone an existing prod " +
-			"order instead, use the clone-and-verify-order prompt, which reads the prod order via " +
-			"get_order and calls this tool with the derived fields) and drive it to forReview. NEVER " +
-			"submits — hand-minted test orders stop at forReview by design; use submit_preprod_order " +
-			"separately, with explicit user authorization, to advance one. The sequence quirks (order " +
-			"names reset speciality/provider; placeOfService applied last, post-forReview; /process " +
-			"retry loop) are handled internally. Reference uids (typeUid, orderNamesUids, specialityUid, " +
-			"facility/provider uids) are the PRE-PROD tenant's own — discover them via get_settings " +
-			"(orders/specialties tags); never reuse prod uids. The result composes with " +
-			"build_queue_item -> add_queue_item for dev-clone robot tests. If the order doesn't reach " +
-			"forReview, the result's processMessage explains why (e.g. a missing reference) — check " +
-			"get_settings/diff_settings for the implicated section. Returns " +
-			"{profile, newUid, verify, processMessage}.",
+		Title: "Mint a pre-prod order",
+		Description: "Mint a pre-prod order from explicit fields and drive it to forReview; it never submits " +
+			"(submit_preprod_order does, with explicit user authorization). To clone a prod order use the " +
+			"clone-and-verify-order prompt. Every uid is pre-prod's own (get_settings, orders/specialties " +
+			"tags); never reuse prod uids. If the order stops short of forReview, processMessage says why, " +
+			"often a missing reference (check get_settings/diff_settings). Feeds build_queue_item -> " +
+			"add_queue_item for robot tests.",
 		// non-destructive: creates a new order; non-idempotent: each call mints a new order.
 		Annotations: writeHints(false, false),
 	}, s.createPreprodOrder,
@@ -239,11 +229,9 @@ func registerOrderWriteTools(s *Server) {
 
 	addTool(s, &mcp.Tool{
 		Name:  "submit_preprod_order",
-		Title: "Submit a pre-prod order sitting at forReview",
-		Description: "Submit a PRE-PROD order that is sitting at forReview, advancing it to inProgress. " +
-			"PRE-PROD ONLY. Requires EXPLICIT user authorization before calling — this is a real, " +
-			"deliberate write, separate from create_preprod_order (which never submits). Returns " +
-			"{profile, orderUid, submitted:true, verify}.",
+		Title: "Submit a pre-prod order",
+		Description: "Submit a pre-prod order at forReview, advancing it to inProgress. Call only with the " +
+			"user's explicit authorization.",
 		// non-destructive: advances the order's own state; non-idempotent: a second call fails
 		// against an already-submitted order.
 		Annotations: writeHints(false, false),

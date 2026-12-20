@@ -16,10 +16,7 @@ import (
 // check the SDK applies before a handler runs; rules the schema cannot express (JSON-schema
 // `format`, which the SDK does not enforce, and the XOR rules) belong to the handlers.
 
-const (
-	jobID     = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-	processID = "609b3602-b6f2-44b2-9ee2-6a8988fac1f5"
-)
+const jobID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 type m = map[string]any
 
@@ -84,31 +81,18 @@ var schemaCases = map[string]struct{ valid, invalid m }{
 	"apply_settings_sync":      {m{"profile": "ossm", "actionIds": []string{"specialties:create:MRI:Cardiology"}}, m{"actionIds": []string{"specialties:create:MRI:Cardiology"}}},
 	"get_order":                {m{"orderUid": "abcdefgh", "env": "prod", "profile": "ossm"}, m{"orderUid": "abcdefgh", "env": "prod"}},
 	"search_orders":            {m{"env": "prod", "profile": "ossm", "insurances": []string{"OPTUM CARE NETWORK"}, "specialities": []string{"Cardiology"}}, m{"profile": "ossm"}},
-	"get_order_category_stats": {m{"env": "prod", "profile": "ossm", "specialities": []string{"Cardiology"}}, m{"profile": "ossm"}},
 	"get_order_filter_options": {m{"env": "prod", "profile": "ossm"}, m{"profile": "ossm"}},
 	"get_order_audit":          {m{"orderUid": "abcdefgh", "env": "prod", "profile": "ossm", "limit": 1000, "order": "asc"}, m{"orderUid": "abcdefgh", "env": "prod", "profile": "ossm", "order": "newest"}},
 	"get_login_token":          {m{"env": "prod", "profile": "ossm"}, m{"profile": "ossm"}},
 	"list_clinics":             {m{"env": "prod"}, m{}},
 	"doctor":                   {m{"profile": "ossm"}, m{}},
 	"build_faulted_job_issue":  {m{"env": "prod", "orchestrator": "uipath", "jobId": jobID}, m{"env": "prod", "jobId": jobID}},
-	"list_jobs":                {m{"env": "prod", "orchestrator": "uipath", "processName": "OPTUM"}, m{"env": "prod", "processName": "OPTUM"}},
-	// The jobId-XOR-jobIds rule is enforced at runtime, not in the schema.
-	"get_job_logs":   {m{"env": "prod", "orchestrator": "uipath", "jobIds": []string{jobID, jobID}}, m{"env": "prod", "orchestrator": "uipath", "jobIds": slices.Repeat([]string{jobID}, 26)}}, // max 25
-	"list_queues":    {m{"env": "pre_prod", "orchestrator": "uipath", "nameContains": "auth"}, m{"env": "pre_prod", "nameContains": "auth"}},
-	"list_processes": {m{"env": "pre_prod", "orchestrator": "uipath"}, m{"env": "pre_prod"}},
-	"list_triggers":  {m{"env": "pre_prod", "orchestrator": "uipath", "queueId": "79926"}, m{"env": "pre_prod", "queueId": "79926"}},
-	"get_job":        {m{"env": "pre_prod", "orchestrator": "uipath", "jobId": jobID}, m{"env": "pre_prod", "jobId": jobID}},
-	"get_job_artifacts": {
-		m{"env": "pre_prod", "jobId": jobID, "download": []string{"job.log", "trace.zip"}},
-		m{"env": "pre_prod", "jobId": jobID, "download": "everything"}, // "all" or a non-empty filename list
-	},
+	"list_queues":              {m{"env": "pre_prod", "orchestrator": "uipath", "nameContains": "auth"}, m{"env": "pre_prod", "nameContains": "auth"}},
 	"add_queue_item": {
 		m{"env": "pre_prod", "orchestrator": "uipath", "queue": "Scratch queue", "reference": "TEST-1-abcd1234", "specificContent": m{"orderUid": "abcd1234"}},
 		m{"env": "prod", "orchestrator": "uipath", "queue": "Scratch queue", "reference": "TEST-1-abcd1234", "specificContent": m{"orderUid": "abcd1234"}}, // env is the literal pre_prod
 	},
 	"delete_queue_item": {m{"env": "pre_prod", "orchestrator": "uipath", "itemId": "123"}, m{"env": "prod", "orchestrator": "uipath", "itemId": "123"}},
-	"start_job":         {m{"env": "pre_prod", "orchestrator": "uipath", "processId": processID}, m{"env": "prod", "orchestrator": "uipath", "processId": processID}},
-	"stop_job":          {m{"env": "pre_prod", "orchestrator": "uipath", "jobId": jobID, "strategy": "Kill"}, m{"env": "prod", "orchestrator": "uipath", "jobId": jobID}},
 	"build_mcp_issue": {
 		m{"kind": "feedback", "title": "clone_order output is hard to scan", "details": "The per-order rows mix successes and failures; a split summary would read better."},
 		m{"kind": "complaint", "title": "x", "details": "too short"},
@@ -145,25 +129,18 @@ func TestOrchestratorToolsRejectAnUnknownOrchestratorAndApexWritesRejectProd(t *
 		return out
 	}
 	apexPayloads := map[string]m{
-		"list_jobs":               with(m{"processName": "CENCAL"}),
-		"get_job":                 with(m{"jobId": jobID, "includeLogDigest": true}),
-		"get_job_logs":            with(m{"jobId": jobID, "tail": 50}),
 		"build_faulted_job_issue": with(m{"jobId": jobID}),
 		"list_queues":             with(m{"nameContains": "auth"}),
 		"list_queue_items":        with(m{"queue": "CENCAL", "status": "New"}),
 		"find_order_queue_items":  with(m{"orderUid": "abcdefgh"}),
 		"pull_queue_item":         with(m{"queueId": jobID, "itemId": jobID}),
-		"list_processes":          with(nil),
-		"list_triggers":           with(m{"queueId": jobID}),
 		"build_queue_item":        with(m{"orderUid": "abcdefgh", "profile": "ossm"}),
 		"find_stuck_orders":       with(m{"profile": "ossm", "crossCheck": true}),
 		"add_queue_item":          with(m{"queue": "CENCAL auth submit queue", "reference": "ord-1-1700000000", "specificContent": m{"orderUid": "abcdefgh"}}),
 		"delete_queue_item":       with(m{"itemId": jobID, "queueId": jobID}),
-		"start_job":               with(m{"processId": jobID, "matchValue": "auto-1"}),
-		"stop_job":                with(m{"jobId": jobID, "strategy": "Kill"}),
 	}
 	optionalOrchestrator := []string{"find_order_queue_items", "find_stuck_orders"} // omitted = every backend
-	apexWrites := []string{"add_queue_item", "delete_queue_item", "start_job", "stop_job"}
+	apexWrites := []string{"add_queue_item", "delete_queue_item"}
 	for name, valid := range apexPayloads {
 		r, ok := schemas[name]
 		if !ok {
@@ -191,12 +168,10 @@ func TestOrchestratorToolsRejectAnUnknownOrchestratorAndApexWritesRejectProd(t *
 	}
 }
 
-// The cache override is exactly these four tools' optional boolean, default false.
+// The cache override is build_faulted_job_issue's optional boolean, default false; no other tool takes it.
 func TestOnlyTheCachedReadToolsTakeAnOptionalBooleanRefresh(t *testing.T) {
-	base := m{"env": "pre_prod", "jobId": jobID}
-	withOrch := m{"env": "pre_prod", "orchestrator": "apex", "jobId": jobID}
 	cases := map[string]m{
-		"get_job": withOrch, "get_job_logs": withOrch, "build_faulted_job_issue": withOrch, "get_job_artifacts": base,
+		"build_faulted_job_issue": {"env": "pre_prod", "orchestrator": "apex", "jobId": jobID},
 	}
 	byName := map[string]*mcp.Tool{}
 	for _, tool := range registeredTools(t) {
@@ -265,14 +240,13 @@ func TestOrderFilterSchemasRejectUnknownEnumsAndMapEveryFilter(t *testing.T) {
 		"pending":           {[]string{"auth", "time"}, []string{"fax"}},
 		"referredToSources": {[]string{"internal", "external"}, []string{"both"}},
 	}
-	for _, tool := range []string{"search_orders", "get_order_category_stats"} {
-		for k, c := range cases {
-			if !accepts(t, schemas[tool], with(k, c.valid)) {
-				t.Errorf("%s: %s rejected %v", tool, k, c.valid)
-			}
-			if accepts(t, schemas[tool], with(k, c.invalid)) {
-				t.Errorf("%s: %s accepted %v", tool, k, c.invalid)
-			}
+	search := schemas["search_orders"]
+	for k, c := range cases {
+		if !accepts(t, search, with(k, c.valid)) {
+			t.Errorf("search_orders: %s rejected %v", k, c.valid)
+		}
+		if accepts(t, search, with(k, c.invalid)) {
+			t.Errorf("search_orders: %s accepted %v", k, c.invalid)
 		}
 	}
 
@@ -284,7 +258,7 @@ func TestOrderFilterSchemasRejectUnknownEnumsAndMapEveryFilter(t *testing.T) {
 
 func TestLocationsSchemaSaysNullLocationsMatchOnlyNA(t *testing.T) {
 	for _, tool := range registeredTools(t) {
-		if tool.Name != "search_orders" && tool.Name != "get_order_category_stats" {
+		if tool.Name != "search_orders" {
 			continue
 		}
 		b, err := json.Marshal(tool.InputSchema)

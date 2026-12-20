@@ -8,14 +8,13 @@ Every Copilot tool/prompt operation requires an explicit `env` (`prod` | `pre_pr
 without `omitempty` is required in the JSON schema and a `Default(...)` patch (`internal/server/schema.go`)
 is how a default would be added — so a default on `env` or `profile` is the violation.
 
-Orchestrator tools (`list_jobs`, `get_job`, `get_job_logs`, `get_job_artifacts`, `build_faulted_job_issue`,
-`list_queues`, `list_queue_items`, `find_order_queue_items`, `pull_queue_item`, `list_processes`,
-`list_triggers`, `add_queue_item`, `delete_queue_item`, `start_job`, `stop_job`) are one documented
+Orchestrator tools (`build_faulted_job_issue`, `list_queues`, `list_queue_items`, `find_order_queue_items`,
+`pull_queue_item`, `add_queue_item`, `delete_queue_item`) are one documented
 exception: they take `env` but no `profile`, because orchestrators authenticate globally (UiPath via
 `uipath.oauth`/`uipath.bearer`, Apex via the one `apex` login), not per-profile creds. They also take a
 required, never-defaulted `orchestrator` (`uipath` | `apex`); the only carve-outs are
-`find_order_queue_items` / `find_stuck_orders` (omitted = every backend, `backends.SearchableBackends`) and the
-Apex-only `get_job_artifacts`. `list_clinics` is the other profile exception: it takes `env` but no `profile`,
+`find_order_queue_items` / `find_stuck_orders` (omitted = every backend, `backends.SearchableBackends`).
+`list_clinics` is the other profile exception: it takes `env` but no `profile`,
 because it's the discovery tool that produces the profile → clinicUid mapping (requiring a profile would be
 circular). The Copilot tools that fix their own env take a `profile` and no `env` argument:
 `create_preprod_order`, `submit_preprod_order`, `delete_preprod_order` (connect to `pre_prod`),
