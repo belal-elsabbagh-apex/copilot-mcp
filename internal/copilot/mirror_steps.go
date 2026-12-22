@@ -127,7 +127,7 @@ func mintSteps(ctx context.Context, pre Client, spec MintSpec, uid string, onPro
 		}
 	}
 	// Step 15: note upload (dummy PDF, async OCR on BE)
-	up, err := ReqWithRefresh(ctx, pre, "POST", "/api/v1/orders/"+uid+"/note/upload", ReqBody{
+	up, err := ReqWithReauth(ctx, pre, "POST", "/api/v1/orders/"+uid+"/note/upload", ReqBody{
 		Form: &FilePart{Field: "pdfFile", Filename: "note.pdf", ContentType: "application/pdf", Data: buildDummyPDF()},
 	})
 	if err != nil {

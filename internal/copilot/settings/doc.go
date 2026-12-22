@@ -2,7 +2,7 @@
 // prod and pre-prod tenants.
 //
 // The BE exposes per-tenant settings under plain GET /api/v1/settings/* endpoints (see
-// SettingsCatalog). We log into both envs for one account, fetch every section, and report a
+// SettingsCatalog). We connect to both envs for one account, fetch every section, and report a
 // NORMALIZED diff. diff, get and plan are read-only; apply writes to pre-prod only.
 //
 // The hard part is cross-env noise: UIDs, dummy emails, CDN hosts, and timestamps differ between

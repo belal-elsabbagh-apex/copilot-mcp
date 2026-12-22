@@ -12,10 +12,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/chrome"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/memo"
 )
@@ -24,6 +24,7 @@ const (
 	clinicUID  = "b58a95cf-e53d-4eae-bf86-9a57ad624022"
 	clinicUID2 = "c741d791-3e3b-4102-b95c-f94549949c9a"
 	day        = 24 * time.Hour
+	signIn     = 1_770_000_000
 )
 
 func jwt(claims map[string]any) string {
@@ -31,34 +32,63 @@ func jwt(claims map[string]any) string {
 	return "h." + base64.StdEncoding.EncodeToString(b) + ".s"
 }
 
-func liveToken(clinic ...int) string {
-	c := map[string]any{"id": 335, "timestamp": time.Now().Add(day).UnixMilli()}
+// sessionToken is a token of the sign-in authAt with life left; clinic adds activeClinicId.
+func sessionToken(authAt int, life time.Duration, clinic ...int) string {
+	c := map[string]any{"id": 335, "timestamp": time.Now().Add(life).UnixMilli(), "sessionAuthAt": authAt}
 	if len(clinic) > 0 {
 		c["activeClinicId"] = clinic[0]
 	}
 	return jwt(c)
 }
 
-// beServer is a scripted BE recording every request path + body.
+func liveToken(clinic ...int) string { return sessionToken(signIn, day, clinic...) }
+
+// fakeChrome stands in for the Chrome reader.
+type fakeChrome struct {
+	mu    sync.Mutex
+	token string
+	err   error
+	reads int
+	hosts []string
+}
+
+func (f *fakeChrome) read(_ context.Context, hosts []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	f.hosts = hosts
+	return f.token, f.err
+}
+
+func (f *fakeChrome) set(token string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.token, f.err = token, err
+}
+
+func (f *fakeChrome) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+// beServer is a scripted BE recording every request path, body and Cookie header.
 type beServer struct {
 	*httptest.Server
+	chrome  *fakeChrome
 	mu      sync.Mutex
 	reqs    []string
 	bodies  []map[string]any
-	auths   []string // Authorization header per request
-	codes   []string // refreshcode header per request
+	cookies []string
 	handler func(w http.ResponseWriter, path string)
 }
 
 func defaultHandler(w http.ResponseWriter, path string) {
-	switch {
-	case strings.Contains(path, "physician/login"):
-		fmt.Fprintf(w, `{"token":%q}`, liveToken())
-	case strings.Contains(path, "support/switch-clinic"):
+	if strings.Contains(path, "support/switch-clinic") {
 		fmt.Fprintf(w, `{"token":%q}`, liveToken(25))
-	default:
-		w.Write([]byte("{}"))
+		return
 	}
+	w.Write([]byte("{}"))
 }
 
 func (b *beServer) paths() []string {
@@ -69,35 +99,40 @@ func (b *beServer) paths() []string {
 
 func (b *beServer) reset() {
 	b.mu.Lock()
-	b.reqs, b.bodies, b.auths, b.codes = nil, nil, nil, nil
+	b.reqs, b.bodies, b.cookies = nil, nil, nil
 	b.mu.Unlock()
 }
 
-// setup writes the config + cache fixture (a prod support profile pair and a direct pre_prod one)
-// and starts a scripted BE every URL in it points at.
+func (b *beServer) handle(h func(w http.ResponseWriter, path string)) {
+	b.mu.Lock()
+	b.handler = h
+	b.mu.Unlock()
+}
+
+// setup writes the config + cache fixture, fakes Chrome and starts a scripted BE every URL points at.
 func setup(t *testing.T, extraCopilot map[string]any) *beServer {
 	t.Helper()
-	b := &beServer{handler: defaultHandler}
+	b := &beServer{handler: defaultHandler, chrome: &fakeChrome{token: liveToken()}}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		b.mu.Lock()
 		b.reqs = append(b.reqs, r.URL.Path)
 		b.bodies = append(b.bodies, body)
-		b.auths = append(b.auths, r.Header.Get("Authorization"))
-		b.codes = append(b.codes, r.Header.Get("refreshcode"))
+		b.cookies = append(b.cookies, r.Header.Get("Cookie"))
 		h := b.handler
 		b.mu.Unlock()
 		h(w, r.URL.Path)
 	}))
 	t.Cleanup(b.Close)
-	creds := func(email string) map[string]any {
-		return map[string]any{"be": b.URL, "email": email, "password": "pw"}
-	}
+	account := map[string]any{"be": b.URL, "email": "support@example.com"}
 	cp := map[string]any{
-		"support": map[string]any{"prod": withTOTP(creds("support@example.com"))},
+		"support": map[string]any{
+			"prod":     account,
+			"pre_prod": map[string]any{"be": b.URL, "email": "support@example.com", "fe": "https://pre-prod-web.example.com"},
+		},
 		"profiles": map[string]any{
-			"ossm":  map[string]any{"prod": map[string]any{"clinicUid": clinicUID}, "pre_prod": creds("ossm-preprod@example.com")},
+			"ossm":  map[string]any{"prod": map[string]any{"clinicUid": clinicUID}, "pre_prod": map[string]any{"clinicUid": clinicUID}},
 			"kafri": map[string]any{"prod": map[string]any{"clinicUid": clinicUID2}},
 		},
 	}
@@ -114,22 +149,36 @@ func setup(t *testing.T, extraCopilot map[string]any) *beServer {
 	t.Setenv("COPILOT_MCP_CACHE", filepath.Join(dir, "cache", "sessions.json"))
 	config.ResetForTest()
 	ResetSessionCacheForTest()
-	t.Cleanup(func() { config.ResetForTest(); ResetSessionCacheForTest() })
+	restore := SetTokenSourceForTest(b.chrome.read)
+	t.Cleanup(func() { restore(); config.ResetForTest(); ResetSessionCacheForTest() })
 	return b
 }
 
-// testTOTPSecret is base32 of the RFC 6238 ASCII key "12345678901234567890" — a public test vector.
-const testTOTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+const switchPath = "/api/v1/support/switch-clinic"
 
-func withTOTP(m map[string]any) map[string]any {
-	m["totpSecret"] = testTOTPSecret
-	return m
+func mustConnect(t *testing.T, env config.Env, profile string) Session {
+	t.Helper()
+	s, err := Connect(t.Context(), env, profile)
+	if err != nil {
+		t.Fatalf("Connect(%s, %s): %v", env, profile, err)
+	}
+	return s
 }
 
-const (
-	loginPath  = "/api/v1/copilot/physician/login"
-	switchPath = "/api/v1/support/switch-clinic"
-)
+// switchTo makes every switch-clinic answer with token.
+func switchTo(token string) func(http.ResponseWriter, string) {
+	return func(w http.ResponseWriter, p string) {
+		if p == switchPath {
+			fmt.Fprintf(w, `{"token":%q}`, token)
+			return
+		}
+		w.Write([]byte("{}"))
+	}
+}
+
+func statusFor(status int) func(http.ResponseWriter, string) {
+	return func(w http.ResponseWriter, _ string) { w.WriteHeader(status) }
+}
 
 func TestTokenClaimsReadWellFormedTokens(t *testing.T) {
 	tok := jwt(map[string]any{"id": 335, "timestamp": 1_770_000_000_000, "activeClinicId": 25})
@@ -150,11 +199,6 @@ func TestTokenClaimsAreAbsentForGarbageAndNonNumbers(t *testing.T) {
 			t.Errorf("TokenClinicID(%q) set, want nil", tok)
 		}
 	}
-	// a clinic-less login token has an expiry but no activeClinicId
-	clinicless := liveToken()
-	if _, ok := TokenExpiry(clinicless); !ok || TokenClinicID(clinicless) != nil {
-		t.Error("clinic-less token: want expiry without a clinic id")
-	}
 }
 
 func TestTokenClaimsDecodeUnpaddedURLSafeSegments(t *testing.T) {
@@ -164,250 +208,244 @@ func TestTokenClaimsDecodeUnpaddedURLSafeSegments(t *testing.T) {
 	}
 }
 
-// Golden values produced by the TS sessionKey — a user sharing ~/.cache/copilot-mcp/sessions.json
-// between the TS and Go servers only reuses sessions if the hashes agree byte for byte.
-func TestSessionKeyMatchesTheTSHash(t *testing.T) {
-	for _, c := range []struct {
-		env         config.Env
-		scope, want string
-	}{
-		{config.Prod, "support", "61bf3748a6ec1f51"},
-		{config.PreProd, "direct", "da094ce524591462"},
-		{config.Prod, "clinic:" + clinicUID, "0d7cece4f2444e15"},
-	} {
-		if got := SessionKey(c.env, "https://be.example.com", "s@example.com", c.scope); got != c.want {
-			t.Errorf("SessionKey(%s, %s) = %s, want %s", c.env, c.scope, got, c.want)
-		}
+// Other tools compute this hash to read ~/.cache/copilot-mcp/sessions.json.
+func TestSessionKeyIsStable(t *testing.T) {
+	if got := SessionKey(config.Prod, "https://be.example.com", "s@example.com", "clinic:"+clinicUID); got != "0d7cece4f2444e15" {
+		t.Errorf("SessionKey = %s", got)
 	}
 }
 
-func TestConnectSupportLogsInThenSwitchesClinic(t *testing.T) {
+func TestConnectSwitchesTheChromeSessionIntoTheClinic(t *testing.T) {
 	be := setup(t, nil)
-	s, err := Connect(t.Context(), config.Prod, "ossm")
-	if err != nil {
-		t.Fatal(err)
+	s := mustConnect(t, config.Prod, "ossm")
+	if !slices.Equal(be.paths(), []string{switchPath}) || be.bodies[0]["clinicUid"] != clinicUID {
+		t.Errorf("paths = %v, bodies = %v", be.paths(), be.bodies)
 	}
-	if !slices.Equal(be.paths(), []string{loginPath, switchPath}) {
-		t.Errorf("paths = %v, want login then switch-clinic", be.paths())
+	if be.cookies[0] != "token="+be.chrome.token {
+		t.Error("switch-clinic must be authenticated by the Chrome access token alone")
 	}
-	if be.bodies[0]["email"] != "support@example.com" || be.bodies[1]["clinicUid"] != clinicUID {
-		t.Errorf("bodies = %v", be.bodies)
+	if want := []string{"copilot.apexmedical.ai", "127.0.0.1"}; !slices.Equal(be.chrome.hosts, want) {
+		t.Errorf("hosts = %v, want the env's web app and BE hosts %v", be.chrome.hosts, want)
 	}
-	if s.Mode != config.ModeSupport || s.ClinicUID != clinicUID || s.ActiveClinicID == nil || *s.ActiveClinicID != 25 || s.Client.Env() != config.Prod || s.Profile != "ossm" {
+	if s.ClinicUID != clinicUID || s.ActiveClinicID != 25 || s.Client.Env() != config.Prod || s.Profile != "ossm" || s.Token == be.chrome.token {
 		t.Errorf("session = %+v", s)
 	}
 }
 
-func TestConnectRefusesAClinicLessSwitchTokenAndCachesNothingForTheClinic(t *testing.T) {
+func TestPreProdReadsItsOwnWebAppHost(t *testing.T) {
 	be := setup(t, nil)
-	be.handler = func(w http.ResponseWriter, _ string) { fmt.Fprintf(w, `{"token":%q}`, liveToken()) }
+	mustConnect(t, config.PreProd, "ossm")
+	if want := []string{"pre-prod-web.example.com", "127.0.0.1"}; !slices.Equal(be.chrome.hosts, want) {
+		t.Errorf("hosts = %v, want %v", be.chrome.hosts, want)
+	}
+}
+
+func TestNoChromeSessionSaysToSignInNamingTheEnvAndWebApp(t *testing.T) {
+	be := setup(t, nil)
+	be.chrome.set("", chrome.ErrNoSession)
+	_, err := Connect(t.Context(), config.Prod, "ossm")
+	want := "Copilot prod session missing or expired. Sign in to Copilot in Chrome, then try again (https://copilot.apexmedical.ai)"
+	if err == nil || err.Error() != want || len(be.paths()) != 0 {
+		t.Errorf("err = %v, paths = %v", err, be.paths())
+	}
+}
+
+func TestARejectedSwitchSaysToSignInWithoutRetrying(t *testing.T) {
+	be := setup(t, nil)
+	be.handle(statusFor(http.StatusUnauthorized))
+	_, err := Connect(t.Context(), config.Prod, "ossm")
+	if err == nil || !strings.Contains(err.Error(), "Sign in to Copilot in Chrome") || len(be.paths()) != 1 {
+		t.Errorf("err = %v, paths = %v", err, be.paths())
+	}
+}
+
+func TestConnectRefusesAClinicLessSwitchToken(t *testing.T) {
+	be := setup(t, nil)
+	be.handle(switchTo(liveToken()))
 	if _, err := Connect(t.Context(), config.Prod, "ossm"); err == nil || !strings.Contains(err.Error(), "clinic-less") {
 		t.Fatalf("err = %v, want clinic-less refusal", err)
 	}
-	be.reset()
-	be.handler = defaultHandler
-	s, err := Connect(t.Context(), config.Prod, "ossm")
-	if err != nil || *s.ActiveClinicID != 25 {
-		t.Fatalf("s = %+v, err = %v", s, err)
-	}
-	if !slices.Equal(be.paths(), []string{switchPath}) {
-		t.Errorf("paths = %v, want only switch-clinic (login was cached, clinic was not)", be.paths())
+	if len(readDisk().Sessions) != 0 {
+		t.Error("a refused token was cached")
 	}
 }
 
-func TestConnectSurfacesRateLimitedLoginWithReset(t *testing.T) {
-	be := setup(t, nil)
-	be.handler = func(w http.ResponseWriter, _ string) {
-		w.Header().Set("RateLimit-Reset", "412")
-		w.WriteHeader(429)
-	}
-	_, err := Connect(t.Context(), config.Prod, "ossm")
-	if err == nil || !strings.Contains(err.Error(), "login failed 429: support login rate-limited (10 logins per 15 minutes) — retry after 412s") {
-		t.Errorf("err = %v", err)
-	}
-}
-
-func TestConnectDirectIssuesOneLoginWithTheProfilesOwnCredentials(t *testing.T) {
-	be := setup(t, nil)
-	s, err := Connect(t.Context(), config.PreProd, "ossm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(be.paths(), []string{loginPath}) || be.bodies[0]["email"] != "ossm-preprod@example.com" {
-		t.Errorf("paths = %v, bodies = %v", be.paths(), be.bodies)
-	}
-	if s.Mode != config.ModeDirect || s.ClinicUID != "" || s.Client.Env() != config.PreProd {
-		t.Errorf("session = %+v", s)
-	}
-}
-
-func TestRepeatedConnectInOneProcessIssuesNoRequests(t *testing.T) {
+func TestAHeldSessionIsServedWithoutReadingChromeAgain(t *testing.T) {
 	be := setup(t, nil)
 	mustConnect(t, config.Prod, "ossm")
-	mustConnect(t, config.PreProd, "ossm")
 	be.reset()
-	if s := mustConnect(t, config.Prod, "ossm"); *s.ActiveClinicID != 25 {
-		t.Errorf("session = %+v", s)
-	}
-	mustConnect(t, config.PreProd, "ossm")
-	if len(be.paths()) != 0 {
-		t.Errorf("paths = %v, want none", be.paths())
-	}
-}
-
-func mustConnect(t *testing.T, env config.Env, profile string) Session {
-	t.Helper()
-	s, err := Connect(t.Context(), env, profile)
-	if err != nil {
-		t.Fatalf("Connect(%s, %s): %v", env, profile, err)
-	}
-	return s
-}
-
-func TestDiskCacheCarriesSessionsAcrossARestart(t *testing.T) {
-	be := setup(t, nil)
 	mustConnect(t, config.Prod, "ossm")
-	mustConnect(t, config.PreProd, "ossm")
-	ResetSessionCacheForTest() // a restart: memory gone, file kept
-	be.reset()
-	if s := mustConnect(t, config.Prod, "ossm"); *s.ActiveClinicID != 25 {
-		t.Errorf("session = %+v", s)
-	}
-	if s := mustConnect(t, config.PreProd, "ossm"); s.Mode != config.ModeDirect {
-		t.Errorf("session = %+v", s)
-	}
-	if len(be.paths()) != 0 {
-		t.Errorf("paths = %v, want none", be.paths())
+	if len(be.paths()) != 0 || be.chrome.count() != 1 {
+		t.Errorf("paths = %v, chrome reads = %d", be.paths(), be.chrome.count())
 	}
 }
 
-func TestSecondSupportProfileReusesTheClinicLessSession(t *testing.T) {
-	be := setup(t, nil)
-	mustConnect(t, config.Prod, "ossm")
-	ResetSessionCacheForTest()
-	be.reset()
-	be.handler = func(w http.ResponseWriter, _ string) { fmt.Fprintf(w, `{"token":%q}`, liveToken(6)) }
-	s := mustConnect(t, config.Prod, "kafri")
-	if !slices.Equal(be.paths(), []string{switchPath}) || be.bodies[0]["clinicUid"] != clinicUID2 || *s.ActiveClinicID != 6 {
-		t.Errorf("paths = %v, session = %+v; want switch only", be.paths(), s)
-	}
-}
-
-func TestAnExpiredCachedTokenReauthenticates(t *testing.T) {
-	be := setup(t, nil)
-	expired := jwt(map[string]any{"id": 335, "timestamp": time.Now().Add(-day).UnixMilli(), "activeClinicId": 25})
-	be.handler = func(w http.ResponseWriter, _ string) { fmt.Fprintf(w, `{"token":%q}`, expired) }
-	mustConnect(t, config.Prod, "ossm")
-	ResetSessionCacheForTest()
-	be.reset()
-	be.handler = defaultHandler
-	s := mustConnect(t, config.Prod, "ossm")
-	if !slices.Equal(be.paths(), []string{loginPath, switchPath}) || *s.ActiveClinicID != 25 {
-		t.Errorf("paths = %v", be.paths())
-	}
-}
-
-func TestATokenExpiringInsideTheSkewIsNotServedFromCache(t *testing.T) {
-	be := setup(t, nil)
-	soon := jwt(map[string]any{"id": 335, "timestamp": time.Now().Add(5 * time.Minute).UnixMilli()})
-	be.handler = func(w http.ResponseWriter, _ string) { fmt.Fprintf(w, `{"token":%q}`, soon) }
-	mustConnect(t, config.PreProd, "ossm")
-	be.reset()
-	mustConnect(t, config.PreProd, "ossm")
-	if len(be.paths()) != 1 {
-		t.Errorf("paths = %v, want a fresh login (token is within the 10-minute skew)", be.paths())
-	}
-}
-
-func TestConcurrentConnectsSingleFlightIntoOneLoginAndSwitch(t *testing.T) {
-	be := setup(t, nil)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if _, err := Connect(t.Context(), config.Prod, "ossm"); err != nil {
-				t.Error(err)
+func TestADiskEntryIsReusedOnlyForTheSameChromeSignIn(t *testing.T) {
+	noClaim := jwt(map[string]any{"timestamp": time.Now().Add(day).UnixMilli(), "activeClinicId": 25})
+	noClaimChrome := jwt(map[string]any{"timestamp": time.Now().Add(day).UnixMilli()})
+	for name, c := range map[string]struct {
+		cached, current string
+		switches        int
+	}{
+		"same sign-in":            {liveToken(25), liveToken(), 0},
+		"newer sign-in":           {liveToken(25), sessionToken(signIn+60, day), 1},
+		"entry without the claim": {noClaim, liveToken(), 1},
+		"neither has the claim":   {noClaim, noClaimChrome, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := setup(t, nil)
+			be.handle(switchTo(c.cached))
+			mustConnect(t, config.Prod, "ossm")
+			ResetSessionCacheForTest() // a restart: memory gone, file kept
+			be.reset()
+			be.chrome.set(c.current, nil)
+			be.handle(defaultHandler)
+			mustConnect(t, config.Prod, "ossm")
+			if len(be.paths()) != c.switches {
+				t.Errorf("switches = %v, want %d", be.paths(), c.switches)
 			}
 		})
 	}
-	wg.Wait()
-	if !slices.Equal(be.paths(), []string{loginPath, switchPath}) {
-		t.Errorf("paths = %v, want exactly one login + one switch", be.paths())
+}
+
+func TestADiskEntryIsNotServedWhenChromeIsSignedOut(t *testing.T) {
+	be := setup(t, nil)
+	mustConnect(t, config.Prod, "ossm")
+	ResetSessionCacheForTest()
+	be.chrome.set("", chrome.ErrNoSession)
+	if _, err := Connect(t.Context(), config.Prod, "ossm"); err == nil {
+		t.Error("an unverifiable disk entry was served")
 	}
 }
 
-// The TS only single-flighted the final clinic session: two profiles in one env connecting cold
-// together each burned a support login against the 10-per-15-minutes budget.
-func TestConcurrentColdConnectsForTwoClinicsShareOneSupportLogin(t *testing.T) {
+func TestATokenInsideTheSkewIsReMinted(t *testing.T) {
 	be := setup(t, nil)
-	be.handler = func(w http.ResponseWriter, p string) {
-		if strings.Contains(p, "physician/login") {
-			time.Sleep(50 * time.Millisecond) // widen the race window
-		}
-		defaultHandler(w, p)
+	be.handle(switchTo(sessionToken(signIn, 5*time.Minute, 25)))
+	mustConnect(t, config.Prod, "ossm")
+	be.handle(defaultHandler)
+	mustConnect(t, config.Prod, "ossm")
+	if len(be.paths()) != 2 || be.chrome.count() != 2 {
+		t.Errorf("paths = %v, chrome reads = %d; want a fresh read and switch", be.paths(), be.chrome.count())
 	}
-	var wg sync.WaitGroup
-	for _, p := range []string{"ossm", "kafri"} {
-		wg.Go(func() { mustConnect(t, config.Prod, p) })
+}
+
+func TestAFailedReMintKeepsATokenThatStillWorks(t *testing.T) {
+	be := setup(t, nil)
+	held := sessionToken(signIn, 5*time.Minute, 25)
+	be.handle(switchTo(held))
+	mustConnect(t, config.Prod, "ossm")
+	be.chrome.set("", chrome.ErrNoSession)
+	if s := mustConnect(t, config.Prod, "ossm"); s.Token != held {
+		t.Error("want the held token")
 	}
-	wg.Go(func() {
-		if _, err := ListClinics(t.Context(), config.Prod); err != nil {
-			t.Error(err)
+}
+
+func TestAFailedReMintDoesNotServeATokenAboutToExpire(t *testing.T) {
+	be := setup(t, nil)
+	be.handle(switchTo(sessionToken(signIn, 10*time.Second, 25)))
+	mustConnect(t, config.Prod, "ossm")
+	be.chrome.set("", chrome.ErrNoSession)
+	if _, err := Connect(t.Context(), config.Prod, "ossm"); err == nil {
+		t.Error("want the signed-out error")
+	}
+}
+
+// rejectFirst answers 401 to every request carrying a token in rejected, switching to next.
+func (b *beServer) rejectUntilSwitched(next string) {
+	switched := false
+	b.handle(func(w http.ResponseWriter, p string) {
+		switch {
+		case p == switchPath:
+			switched = true
+			fmt.Fprintf(w, `{"token":%q}`, next)
+		case !switched:
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.Write([]byte("{}"))
 		}
 	})
-	wg.Wait()
-	logins := 0
-	for _, p := range be.paths() {
-		if p == loginPath {
-			logins++
-		}
+}
+
+func TestARejectedTokenIsReImportedOnceAndTheRequestRetriedOnce(t *testing.T) {
+	be := setup(t, nil)
+	s := mustConnect(t, config.PreProd, "ossm")
+	be.reset()
+	next := liveToken(26)
+	be.rejectUntilSwitched(next)
+	r, err := ReqWithReauth(t.Context(), s.Client, "PUT", "/api/v1/orders/u1", ReqBody{})
+	if err != nil || r.Status != 200 {
+		t.Fatalf("r = %+v, err = %v", r, err)
 	}
-	if logins != 1 {
-		t.Errorf("support logins = %d, want 1 (paths %v)", logins, be.paths())
+	if want := []string{"/api/v1/orders/u1", switchPath, "/api/v1/orders/u1"}; !slices.Equal(be.paths(), want) || be.chrome.count() != 2 {
+		t.Errorf("paths = %v, chrome reads = %d", be.paths(), be.chrome.count())
+	}
+	if be.cookies[2] != "token="+next {
+		t.Error("the retry must carry the re-switched token")
 	}
 }
 
-func TestACancelledCallerDoesNotFailTheOthersSharingItsLogin(t *testing.T) {
+func TestAPersistentRejectionStopsAfterOneRetry(t *testing.T) {
 	be := setup(t, nil)
-	be.handler = func(w http.ResponseWriter, p string) {
-		time.Sleep(50 * time.Millisecond)
-		defaultHandler(w, p)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	errc := make(chan error, 1)
-	go func() { _, err := Connect(ctx, config.Prod, "ossm"); errc <- err }()
-	time.Sleep(10 * time.Millisecond)
-	var other atomic.Value
-	done := make(chan struct{})
-	go func() {
-		_, err := Connect(t.Context(), config.Prod, "ossm")
-		other.Store(fmt.Sprint(err))
-		close(done)
-	}()
-	time.Sleep(10 * time.Millisecond)
-	cancel()
-	if err := <-errc; err == nil {
-		t.Error("the cancelled caller should return its ctx error")
-	}
-	<-done
-	if got := other.Load(); got != "<nil>" {
-		t.Errorf("other caller err = %v, want nil", got)
-	}
-}
-
-func TestListClinicsParsesWithoutSwitching(t *testing.T) {
-	be := setup(t, nil)
-	be.handler = func(w http.ResponseWriter, p string) {
-		if strings.Contains(p, "support/clinics") {
-			fmt.Fprintf(w, `{"clinics":[{"clinicUid":%q,"name":"OSSM Clinic","lastActiveAt":"2026-09-07T00:00:00Z","ownerEmail":"owner@ossm.example.com"},{"clinicUid":%q,"name":"Hassan Kafri","lastActiveAt":null}]}`, clinicUID, clinicUID2)
+	s := mustConnect(t, config.PreProd, "ossm")
+	be.reset()
+	be.handle(func(w http.ResponseWriter, p string) {
+		if p != switchPath {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		defaultHandler(w, p)
+	})
+	r, err := ReqWithReauth(t.Context(), s.Client, "PUT", "/api/v1/orders/u1", ReqBody{})
+	if err != nil || r.Status != 401 || len(be.paths()) != 3 {
+		t.Errorf("r = %d, err = %v, paths = %v", r.Status, err, be.paths())
 	}
+}
+
+// A call site that does not retry still forgets the token, so the next call mints a new one.
+func TestA401DropsTheHeldTokenFromMemoryAndDisk(t *testing.T) {
+	be := setup(t, nil)
+	s := mustConnect(t, config.Prod, "ossm")
+	be.handle(statusFor(http.StatusUnauthorized))
+	if _, err := s.Client.Req(t.Context(), "GET", "/api/v1/orders/locations", ReqBody{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(readDisk().Sessions) != 0 {
+		t.Error("the rejected token is still on disk")
+	}
+	be.reset()
+	be.handle(defaultHandler)
+	mustConnect(t, config.Prod, "ossm")
+	if !slices.Equal(be.paths(), []string{switchPath}) {
+		t.Errorf("paths = %v, want a fresh switch", be.paths())
+	}
+}
+
+func TestConcurrentConnectsShareOneSwitch(t *testing.T) {
+	be := setup(t, nil)
+	be.handle(func(w http.ResponseWriter, p string) {
+		time.Sleep(50 * time.Millisecond) // widen the race window
+		defaultHandler(w, p)
+	})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { mustConnect(t, config.Prod, "ossm") })
+	}
+	wg.Wait()
+	if !slices.Equal(be.paths(), []string{switchPath}) {
+		t.Errorf("paths = %v, want one switch", be.paths())
+	}
+}
+
+func TestListClinicsUsesTheChromeTokenWithoutSwitching(t *testing.T) {
+	be := setup(t, nil)
+	be.handle(func(w http.ResponseWriter, _ string) {
+		fmt.Fprintf(w, `{"clinics":[{"clinicUid":%q,"name":"OSSM Clinic","lastActiveAt":"2026-09-07T00:00:00Z","ownerEmail":"owner@ossm.example.com"},{"clinicUid":%q,"name":"Hassan Kafri","lastActiveAt":null}]}`, clinicUID, clinicUID2)
+	})
 	clinics, err := ListClinics(t.Context(), config.Prod)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(be.paths(), []string{loginPath, "/api/v1/support/clinics"}) {
+	if !slices.Equal(be.paths(), []string{"/api/v1/support/clinics"}) || be.cookies[0] != "token="+be.chrome.token {
 		t.Errorf("paths = %v", be.paths())
 	}
 	b, _ := json.Marshal(clinics)
@@ -417,19 +455,16 @@ func TestListClinicsParsesWithoutSwitching(t *testing.T) {
 	}
 }
 
-func TestListClinicsNeedsASupportAccountForTheEnv(t *testing.T) {
+// ---- disk cache ------------------------------------------------------------------
+
+func TestDiskCacheHoldsOnlyTheSwitchedSession(t *testing.T) {
 	be := setup(t, nil)
-	_, err := ListClinics(t.Context(), config.PreProd)
-	if err == nil || !strings.Contains(err.Error(), "copilot.support.pre_prod is required") || len(be.paths()) != 0 {
-		t.Errorf("err = %v, paths = %v", err, be.paths())
-	}
-}
-
-// ---- disk cache: format, mode, TS compatibility --------------------------------
-
-func TestDiskCacheIsMode0600InA0700DirAndCarriesNoEmail(t *testing.T) {
-	setup(t, nil)
-	mustConnect(t, config.Prod, "ossm")
+	refresh := jwt(map[string]any{"refresh": true})
+	be.handle(func(w http.ResponseWriter, p string) {
+		http.SetCookie(w, &http.Cookie{Name: "refreshToken", Value: refresh})
+		defaultHandler(w, p)
+	})
+	s := mustConnect(t, config.Prod, "ossm")
 	path := cachePath()
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -442,96 +477,35 @@ func TestDiskCacheIsMode0600InA0700DirAndCarriesNoEmail(t *testing.T) {
 		t.Errorf("cache dir mode = %v, want 0700", di.Mode().Perm())
 	}
 	raw, _ := os.ReadFile(path)
-	if strings.Contains(string(raw), "@example.com") {
-		t.Error("cache file must not contain the account email")
-	}
-	var d struct {
-		Version  int
-		Sessions map[string]map[string]any
-	}
-	if err := json.Unmarshal(raw, &d); err != nil || d.Version != 1 || len(d.Sessions) != 2 {
-		t.Fatalf("d = %+v, err = %v; want version 1 with the support + clinic sessions", d, err)
-	}
-	for k, e := range d.Sessions {
-		for _, f := range []string{"scope", "activeClinicId", "token", "cookies", "expiresAt"} {
-			if _, ok := e[f]; !ok {
-				t.Errorf("session %s lacks TS field %q", k, f)
-			}
+	for what, secret := range map[string]string{"account email": "@example.com", "Chrome token": be.chrome.token, "refresh token": refresh} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("cache file holds the %s", what)
 		}
 	}
-	if leftovers, _ := filepath.Glob(path + ".*"); len(leftovers) != 0 {
-		t.Errorf("leftover temp files: %v", leftovers)
+	entry, ok := readDisk().entry(SessionKey(config.Prod, be.URL, "support@example.com", "clinic:"+clinicUID))
+	if !ok || entry.Token != s.Token || entry.Cookies["token"] != s.Token || entry.Scope != "clinic:"+clinicUID || *entry.ActiveClinicID != 25 {
+		t.Errorf("entry = %+v, %v", entry, ok)
+	}
+}
+
+func TestDiskWriteLeavesOtherEntriesAsTheyWere(t *testing.T) {
+	setup(t, nil)
+	foreign := `{"token":"t","expiresAt":1,"ownedBy":"another tool"}`
+	if err := memo.WriteAtomic(filepath.Dir(cachePath()), filepath.Base(cachePath()), []byte(`{"version":1,"sessions":{"foreign":`+foreign+`}}`)); err != nil {
+		t.Fatal(err)
+	}
+	mustConnect(t, config.Prod, "ossm")
+	d := readDisk()
+	if string(d.Sessions["foreign"]) != foreign || len(d.Sessions) != 2 {
+		t.Errorf("sessions = %s", d.Sessions)
 	}
 }
 
 func TestSessionCacheFalseNeverWritesTheFile(t *testing.T) {
 	setup(t, map[string]any{"sessionCache": false})
-	mustConnect(t, config.PreProd, "ossm")
+	mustConnect(t, config.Prod, "ossm")
 	if _, err := os.Stat(cachePath()); !os.IsNotExist(err) {
 		t.Errorf("cache file exists (stat err %v), want none with sessionCache:false", err)
-	}
-}
-
-func TestDiskWriteMergesSiblingEntriesAndDropsExpiredOnes(t *testing.T) {
-	setup(t, nil)
-	sib := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{}, ExpiresAt: float64(time.Now().Add(day).UnixMilli())}
-	old := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{}, ExpiresAt: float64(time.Now().Add(-day).UnixMilli())}
-	liveRefresh := jwt(map[string]any{"timestamp": time.Now().Add(day).UnixMilli()})
-	renewable := cachedSession{Scope: "direct", Token: "t", Cookies: map[string]string{"refreshToken": liveRefresh}, ExpiresAt: float64(time.Now().Add(-time.Hour).UnixMilli())}
-	if err := memo.WriteAtomic(filepath.Dir(cachePath()), filepath.Base(cachePath()), mustJSON(t, diskCache{Version: 1, Sessions: map[string]cachedSession{"sibling": sib, "stale": old, "renewable": renewable}})); err != nil {
-		t.Fatal(err)
-	}
-	mustConnect(t, config.PreProd, "ossm")
-	d := readDisk()
-	if _, ok := d.Sessions["sibling"]; !ok {
-		t.Error("a sibling process's live entry was clobbered")
-	}
-	if _, ok := d.Sessions["stale"]; ok {
-		t.Error("an expired entry survived the rewrite")
-	}
-	if _, ok := d.Sessions["renewable"]; !ok {
-		t.Error("an entry with an expired access token but a live refresh token was dropped")
-	}
-}
-
-func mustJSON(t *testing.T, v any) []byte {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-// testdata/ts-sessions.json is in the exact shape the TS server writes (JSON.stringify of its
-// DiskCache), keyed by the TS-computed hash for (pre_prod, https://be.example.com, s@example.com,
-// direct). The Go server must reuse it without a single request.
-func TestReusesASessionFileWrittenByTheTSServer(t *testing.T) {
-	be := setup(t, nil)
-	raw, err := os.ReadFile("testdata/ts-sessions.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := memo.WriteAtomic(filepath.Dir(cachePath()), filepath.Base(cachePath()), raw); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := json.Marshal(map[string]any{"copilot": map[string]any{"profiles": map[string]any{"tsuser": map[string]any{
-		"pre_prod": map[string]any{"be": "https://be.example.com", "email": "s@example.com", "password": "pw"},
-	}}}, "uipath": map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "x"}})
-	cfgPath := filepath.Join(t.TempDir(), "ts.json")
-	os.WriteFile(cfgPath, cfg, 0o600)
-	t.Setenv("COPILOT_MCP_CONFIG", cfgPath)
-	config.ResetForTest()
-
-	s := mustConnect(t, config.PreProd, "tsuser")
-	if len(be.paths()) != 0 {
-		t.Errorf("paths = %v, want none — the TS session should have been reused", be.paths())
-	}
-	if !strings.HasPrefix(s.Token, "h.eyJpZCI6MzM1") || s.ActiveClinicID != nil {
-		t.Errorf("session = %+v", s)
-	}
-	if got := s.Client.(*httpClient).cookies(); got["sid"] != "abc" {
-		t.Errorf("cookies = %v, want the TS file's cookie jar", got)
 	}
 }
 

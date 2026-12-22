@@ -12,37 +12,25 @@ type Config struct {
 	Feedback *FeedbackFile `json:"feedback,omitempty"`
 }
 
-// EnvCreds is one direct login: batch BE base URL, email, password (+ optional FE URL).
-type EnvCreds struct {
-	BE       string `json:"be"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	FE       string `json:"fe,omitempty"`
-	// TOTPSecret is the support account's base32 authenticator secret (copilot.support.<env>.totpSecret),
-	// used only when the BE demands MFA at login. Not read for direct accounts.
-	TOTPSecret string `json:"totpSecret,omitempty"`
-	// SSOSlug is the Entra SAML connection slug `copilot-mcp login` authorizes against (support
-	// accounts only); empty = the env default (prod apex-staff, pre_prod jefferson).
-	SSOSlug string `json:"ssoSlug,omitempty"`
+// SupportAccount is one env's support account: batch BE base URL, account email (part of the
+// session cache key) and web app URL. The session itself comes from Google Chrome.
+type SupportAccount struct {
+	BE    string `json:"be"`
+	Email string `json:"email"`
+	FE    string `json:"fe,omitempty"`
 }
 
-// ProfileEnv is one env of one profile: EITHER a clinic pointer (support-account auth) OR a
-// full per-account login. BE/FE may sit alongside ClinicUID to override the support
-// account's base URL. Empty string = unset.
+// ProfileEnv is one env of one profile: the clinic the support account switches into. BE may
+// override the support account's base URL. Empty string = unset.
 type ProfileEnv struct {
 	ClinicUID string `json:"clinicUid,omitempty"`
 	BE        string `json:"be,omitempty"`
-	Email     string `json:"email,omitempty"`
-	Password  string `json:"password,omitempty"`
-	FE        string `json:"fe,omitempty"`
 }
 
-// CopilotConfig holds the Copilot BE credentials.
+// CopilotConfig holds the Copilot BE accounts and clinics.
 type CopilotConfig struct {
-	// Support is the support account per env; only required for envs whose profiles use clinicUid.
-	Support  map[Env]EnvCreds              `json:"support,omitempty"`
-	Prod     *EnvCreds                     `json:"prod,omitempty"`
-	PreProd  *EnvCreds                     `json:"pre_prod,omitempty"`
+	// Support is the support account per env; required for every env a profile is used in.
+	Support  map[Env]SupportAccount        `json:"support,omitempty"`
 	Profiles map[string]map[Env]ProfileEnv `json:"profiles,omitempty"`
 	// SessionCache persists sessions to disk (default true); false = in-memory only.
 	SessionCache *bool `json:"sessionCache,omitempty"`
@@ -122,23 +110,12 @@ type ApexConfig struct {
 	Sources        ApexSources
 }
 
-// AuthMode tags how a profile authenticates in one env.
-type AuthMode string
-
-const (
-	ModeSupport AuthMode = "support"
-	ModeDirect  AuthMode = "direct"
-)
-
-// EnvAuth is how to authenticate one profile in one env. ClinicUID is set only for ModeSupport.
+// EnvAuth is the resolved clinic session of one profile in one env.
 type EnvAuth struct {
-	Mode      AuthMode
 	BE        string
 	Email     string
-	Password  string
+	FE        string // "" = the env's default web app
 	ClinicUID string
-	// TOTPSecret is set only for ModeSupport.
-	TOTPSecret string
 }
 
 // FeedbackConfig is the on-failure feedback setting. RepositoryURL is "" unless configured

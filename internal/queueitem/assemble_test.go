@@ -101,15 +101,14 @@ func TestAssembleUnresolvedAutomationIDBecomesPlaceholderUUIDWithWarning(t *test
 
 func TestAssembleMissingTokenIsFlaggedAndEmpty(t *testing.T) {
 	out := Assemble(in(map[string]any{}, func(a *AssembleInput) { a.Token = "" }))
-	if out.Content["token"] != "" || !hasNote(out.Notes, "login returned no token") {
+	if out.Content["token"] != "" || !hasNote(out.Notes, "the session has no token") {
 		t.Errorf("token=%v notes=%v", out.Content["token"], out.Notes)
 	}
 }
 
-func TestAssembleSupportModeAddsPhysicianNoteAndMetaCarriesQueueName(t *testing.T) {
+func TestAssembleAddsPhysicianNoteAndMetaCarriesQueueName(t *testing.T) {
 	out := Assemble(in(
 		map[string]any{"insurance": map[string]any{"name": "Acme Health"}, "status": "inProgress"},
-		func(a *AssembleInput) { a.SupportMode = true },
 	))
 	if !hasNote(out.Notes, "physicianId 7 is the support account") || out.QueueName != "Acme Health auth submit queue" {
 		t.Errorf("notes=%v queueName=%q", out.Notes, out.QueueName)

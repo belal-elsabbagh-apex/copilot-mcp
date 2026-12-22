@@ -43,11 +43,11 @@ type syncPlan struct {
 	skipped         []SyncSkip
 	skippedSections []SkippedSection
 	findings        []PayerLinkFinding
-	pre             copilot.Client // logged-in pre-prod client; nil when nothing syncable was selected (no login done)
+	pre             copilot.Client // pre-prod session client; nil when nothing syncable was selected (no connect done)
 }
 
 func buildSyncPlan(ctx context.Context, scope syncScope) (syncPlan, error) {
-	// Validate + resolve the selection up front (unknown tag/section fails fast, no login).
+	// Validate + resolve the selection up front (unknown tag/section fails fast, no connect).
 	chosen, err := selectSections(scope.sections, scope.tags, scope.emr)
 	if err != nil {
 		return syncPlan{}, err
@@ -184,7 +184,7 @@ func PlanSettingsSync(ctx context.Context, opts PlanSettingsSyncOpts) (PlanSetti
 // PRE-PROD. Additive only. Requires ActionIDs XOR All=true; a stale id (state drifted since
 // planning) matches nothing and lands in UnmatchedIDs instead of executing something unreviewed.
 func ApplySettingsSync(ctx context.Context, opts ApplySettingsSyncOpts) (ApplySettingsSyncResult, error) {
-	// Reject a missing/ambiguous selection BEFORE any login so the bad call is free.
+	// Reject a missing/ambiguous selection BEFORE any connect so the bad call is free.
 	if err := assertApplyFilter(opts.ApplyFilter); err != nil {
 		return ApplySettingsSyncResult{}, err
 	}

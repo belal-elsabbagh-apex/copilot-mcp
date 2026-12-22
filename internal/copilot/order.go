@@ -247,7 +247,7 @@ func SubmitOrder(ctx context.Context, pre Client, uid string) (*OrderVerify, err
 	if err := AssertPreProdClient(pre, "submitOrder"); err != nil {
 		return nil, err
 	}
-	r, err := ReqWithRefresh(ctx, pre, "POST", "/api/v1/orders/"+uid+"/submit", ReqBody{
+	r, err := ReqWithReauth(ctx, pre, "POST", "/api/v1/orders/"+uid+"/submit", ReqBody{
 		JSON: map[string]any{"actionsHistory": []string{"submit_action"}},
 	})
 	if err != nil {

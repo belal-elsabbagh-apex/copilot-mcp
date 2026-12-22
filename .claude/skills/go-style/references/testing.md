@@ -24,9 +24,9 @@ Subtests only when the axis is data.
 
 ## Parity tests are the gate
 Golden fixtures prove a refactor kept behaviour: `internal/queueitem/parity_test.go` replays an order through
-the builder + UiPath serializer against `testdata/expected_v1_33_1.json`; `internal/copilot/testdata/ts-sessions.json`
-(a TS-written session file) proves `Connect` reuses the TS on-disk cache. If a change alters their output, that is
-a product decision to surface — not a fixture to update.
+the builder + UiPath serializer against `testdata/expected_v1_33_1.json`; `TestSessionKeyIsStable` in
+`internal/copilot/session_test.go` pins the on-disk cache key other tools compute. If a change alters their output,
+that is a product decision to surface — not a fixture to update.
 
 ## Concurrency tests
 Count upstream calls (a second read of a settled job makes 0 log/listing calls), assert peak in-flight ≤ the bound

@@ -51,6 +51,8 @@ type fakeBE struct {
 func (f *fakeBE) Base() string    { return "https://be." + string(f.env) + ".example.com" }
 func (f *fakeBE) Env() config.Env { return f.env }
 
+func (f *fakeBE) Reauth(context.Context) error { return nil }
+
 func (f *fakeBE) Req(_ context.Context, method, path string, body copilot.ReqBody) (copilot.Response, error) {
 	n := f.inflight.Add(1)
 	defer f.inflight.Add(-1)

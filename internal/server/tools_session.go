@@ -7,7 +7,6 @@ import (
 
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/copilot"
-	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/shared"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -31,10 +30,10 @@ func getLoginToken(ctx context.Context, req *mcp.CallToolRequest, in getLoginTok
 		Env            config.Env `json:"env"`
 		Profile        string     `json:"profile"`
 		Mode           string     `json:"mode"`
-		ClinicUID      *string    `json:"clinicUid"`
-		ActiveClinicID *int64     `json:"activeClinicId"`
+		ClinicUID      string     `json:"clinicUid"`
+		ActiveClinicID int64      `json:"activeClinicId"`
 		Token          string     `json:"token"`
-	}{in.Env, in.Profile, string(s.Mode), shared.NonEmpty(s.ClinicUID), s.ActiveClinicID, s.Token}, nil
+	}{in.Env, in.Profile, "support", s.ClinicUID, s.ActiveClinicID, s.Token}, nil
 }
 
 // ---- list_clinics ----------------------------------------------------------
@@ -89,8 +88,8 @@ func registerSessionTools(s *Server) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_login_token",
 		Title: "Get a Copilot BE login token",
-		Description: "Return the Copilot BE session JWT for a profile and env; in support mode, the " +
-			"clinic-scoped post-switch token and its activeClinicId. Reuses a cached session and reads no " +
+		Description: "Return the clinic-scoped Copilot BE session JWT for a profile and env, and its activeClinicId, " +
+			"switched from the session signed in to Copilot in Google Chrome. Reuses a cached session and reads no " +
 			"order data.",
 		Annotations: readOnlyHints(true),
 	}, getLoginToken,

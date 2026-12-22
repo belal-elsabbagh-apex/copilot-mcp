@@ -1,50 +1,45 @@
 package copilot
 
-// The single auth chokepoint for the Copilot BE: login, switch-clinic, session caching (memory +
-// disk), and the rate-limit message. Nothing else in this codebase may POST to physician/login or
-// support/switch-clinic.
+// The single auth chokepoint for the Copilot BE: the Chrome session, switch-clinic and session
+// caching. Nothing else in this codebase may POST to support/switch-clinic.
 //
-// Two auth modes, resolved per profile per env by config.ResolveAuth:
-//   - "direct": the pre-existing per-account physician login (unchanged behavior, now cached).
-//   - "support": prod's new model — the support account logs in to a clinic-less session, then
-//     POSTs /support/switch-clinic to get the clinic-scoped token that carries MANAGE_ORDERS. See
-//     ~/projects/apex-auth-submit/anthem-v2-migration/docs/copilot-support-account-auth.md for the
-//     full ground truth (referenced inline as §N below).
+// This server never signs in and never renews a token: a new Copilot sign-in invalidates the
+// previous one, so the only session is the one the user is signed in to in their own Google Chrome
+// (internal/chrome). Its access token lists the support account's clinics and switches into a
+// profile's clinic (switching works from a clinic-less or clinic-scoped token, signs nothing out
+// and consumes no refresh token: backend decision APXSEC-108, R-7).
 //
-// Caching: sessions are cached by (env, be, email, scope) where scope is "direct", "support" (the
-// clinic-less support session), or `clinic:<uid>`. In memory for the process lifetime; on disk
-// (0600, under the user's cache dir, same file and format as the TS server) so a restart doesn't
-// burn the 10-logins-per-15-minutes support login budget (§2). Every login path is single-flighted
-// so concurrent tool calls never double-login — including the clinic-less support login shared by
-// connect and ListClinics (the TS only single-flighted the final clinic session, so concurrent cold
-// connects for two profiles in one env each burned a support login).
+// Switched clinic sessions are cached by (env, be, email, `clinic:<uid>`) in memory and, by
+// default, on disk (session_cache.go). The Chrome session itself is never written anywhere.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
-	"strings"
+	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/chrome"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/shared"
 )
 
-// Session is an authenticated BE connection.
+// Session is an authenticated BE connection, switched into the profile's clinic.
 type Session struct {
-	Client         Client // authenticated (and switched, in support mode); tagged with env
+	Client         Client // tagged with env
 	Env            config.Env
-	Profile        string // "" = no profile
-	Mode           config.AuthMode
-	Email          string // the account that authenticated
-	ClinicUID      string // support mode only; "" otherwise
-	ActiveClinicID *int64 // non-nil in support mode; may be nil in direct mode
+	Profile        string
+	ClinicUID      string
+	ActiveClinicID int64
 	Token          string
 }
 
@@ -58,8 +53,7 @@ type Clinic struct {
 
 // ---- pure helpers -----------------------------------------------------------
 
-// TokenExpiry is the JWT `timestamp` claim (already milliseconds — §2), ok=false when
-// absent/malformed.
+// TokenExpiry is the JWT `timestamp` claim (already milliseconds), ok=false when absent/malformed.
 func TokenExpiry(token string) (ms float64, ok bool) {
 	v, ok := shared.JWTClaim(token, "timestamp").(float64)
 	return v, ok && !math.IsInf(v, 0) && !math.IsNaN(v)
@@ -75,25 +69,99 @@ func TokenClinicID(token string) *int64 {
 	return &n
 }
 
-// SessionKey is the hashed cache key, so the on-disk cache carries no account email. Byte-for-byte
-// the TS hash: sha256("env|be|email|scope") hex, first 16 chars.
+// sessionAuthAt is the JWT claim naming the sign-in a token descends from; switch-clinic carries it
+// over, so it tells whether a cached clinic token belongs to the current Chrome sign-in.
+func sessionAuthAt(token string) (claim string, ok bool) {
+	switch value := shared.JWTClaim(token, "sessionAuthAt").(type) {
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64), true
+	case string:
+		return value, value != ""
+	default:
+		return "", false
+	}
+}
+
+func sameSignIn(cached, current string) bool {
+	a, hasA := sessionAuthAt(cached)
+	b, hasB := sessionAuthAt(current)
+	return hasA && hasB && a == b
+}
+
+// SessionKey is the hashed cache key, so the on-disk cache carries no account email. Other tools
+// compute the same hash to read the cache: sha256("env|be|email|scope") hex, first 16 chars.
 func SessionKey(env config.Env, be, email, scope string) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s", env, be, email, scope))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func sameClinicID(a, b *int64) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
+// ---- the Chrome session ------------------------------------------------------
+
+// TokenSource returns the newest live Copilot access token signed in to Google Chrome for any of
+// hosts (chrome.Reader.Token).
+type TokenSource func(ctx context.Context, hosts []string) (string, error)
+
+var chromeToken TokenSource = chrome.System().Token
+
+// SetTokenSourceForTest replaces the Chrome reader. Tests only.
+func SetTokenSourceForTest(source TokenSource) (restore func()) {
+	previous := chromeToken
+	chromeToken = source
+	return func() { chromeToken = previous }
 }
 
-// ---- single flight ------------------------------------------------------------
+// defaultWebApps is the web app URL per env when copilot.support.<env>.fe is unset; pre_prod has
+// none.
+var defaultWebApps = map[config.Env]string{config.Prod: "https://copilot.apexmedical.ai", config.PreProd: ""}
+
+// signedOut is the one actionable answer when Chrome holds no usable session.
+func signedOut(env config.Env, webApp string) error {
+	return shared.Expectedf("Copilot %s session missing or expired. Sign in to Copilot in Chrome, then try again (%s)", env, webApp)
+}
+
+// readChrome reads env's current Chrome access token, from the cookies of its web app or BE host.
+func readChrome(ctx context.Context, env config.Env, fe, be string) (token, webApp string, err error) {
+	webApp = cmp.Or(fe, defaultWebApps[env])
+	if webApp == "" {
+		return "", "", shared.Expectedf("copilot.support.%s.fe (the web app URL) is required: the session is read from that site's Chrome cookies", env)
+	}
+	var hosts []string
+	for _, address := range []string{webApp, be} {
+		parsed, err := url.Parse(address)
+		if err != nil || parsed.Hostname() == "" {
+			return "", "", shared.Expectedf("copilot %s: %q is not an absolute URL", env, address)
+		}
+		hosts = append(hosts, parsed.Hostname())
+	}
+	token, err = chromeToken(ctx, hosts)
+	if errors.Is(err, chrome.ErrNoSession) {
+		return "", "", signedOut(env, webApp)
+	}
+	return token, webApp, err
+}
+
+// ChromeSignIn reports when env's Chrome sign-in expires. It never exposes the token.
+func ChromeSignIn(ctx context.Context, env config.Env) (expires time.Time, err error) {
+	support, err := config.ResolveSupport(env)
+	if err != nil {
+		return time.Time{}, err
+	}
+	token, _, err := readChrome(ctx, env, support.FE, support.BE)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ms, _ := TokenExpiry(token)
+	return time.UnixMilli(int64(ms)), nil
+}
+
+// ---- clinic sessions ---------------------------------------------------------
 
 var flights singleflight.Group
 
-// ResetSessionCacheForTest clears the in-memory caches. Tests only — does not touch disk (tests
+// skew is how long before expiry a clinic token is re-minted.
+const skew = 10 * time.Minute
+
+// ResetSessionCacheForTest clears the in-memory cache. Tests only — does not touch disk (tests
 // point COPILOT_MCP_CACHE at a tmp file).
 func ResetSessionCacheForTest() {
 	cacheMu.Lock()
@@ -101,247 +169,171 @@ func ResetSessionCacheForTest() {
 	cacheMu.Unlock()
 }
 
-// ---- login primitives (the ONLY two call sites that may POST these paths) ----
-
-type loginResult struct {
-	client *httpClient
-	token  string
+// clinicRef names one clinic session: who it is for and where it is cached.
+type clinicRef struct {
+	env  config.Env
+	auth config.EnvAuth
+	key  string
 }
 
-// totpSecret is the support account's base32 TOTP secret ("" = none); it is only used when the BE
-// answers 403 SUPPORT_MFA_REQUIRED (totp.go).
-func doLogin(ctx context.Context, be string, env config.Env, email, password, totpSecret string) (loginResult, error) {
-	client := newHTTPClient(be, env, nil)
-	r, err := client.Req(ctx, "POST", "/api/v1/copilot/physician/login", ReqBody{JSON: map[string]any{"email": email, "password": password}})
+func (c clinicRef) scope() string { return "clinic:" + c.auth.ClinicUID }
+
+func remaining(entry cachedSession) time.Duration {
+	return time.Until(time.UnixMilli(int64(entry.ExpiresAt)))
+}
+
+// switchClinic mints the clinic-scoped session from the Chrome access token.
+func switchClinic(ctx context.Context, clinic clinicRef, access, webApp string) (cachedSession, error) {
+	client := newHTTPClient(clinic.auth.BE, clinic.env, map[string]string{"token": access})
+	r, err := client.Req(ctx, "POST", "/api/v1/support/switch-clinic", ReqBody{JSON: map[string]any{"clinicUid": clinic.auth.ClinicUID}})
 	if err != nil {
-		return loginResult{}, err
+		return cachedSession{}, err
 	}
-	if r.Status == 429 {
-		reset := r.Header.Get("ratelimit-reset")
-		if reset == "" {
-			reset = "?"
-		}
-		return loginResult{}, fmt.Errorf("login failed 429: support login rate-limited (10 logins per 15 minutes) — retry after %ss; do not rotate to another account", reset)
-	}
-	if r.Status == 403 && strings.Contains(r.Text, "SSO_REQUIRED") {
-		return loginResult{}, ssoLoginError(env)
-	}
-	if _, _, mfa := mfaChallenge(r.Data); mfa && r.Status == 403 {
-		return completeMFA(ctx, client, env, r.Data, totpSecret)
+	if r.Status == http.StatusUnauthorized {
+		return cachedSession{}, signedOut(clinic.env, webApp)
 	}
 	if r.Status >= 400 {
-		return loginResult{}, fmt.Errorf("login failed %d: %s", r.Status, shared.SliceUTF16(r.Text, 300))
+		return cachedSession{}, fmt.Errorf("switch-clinic failed %d for clinic %s: %s", r.Status, clinic.auth.ClinicUID, shared.SliceUTF16(r.Text, 300))
 	}
 	token, _ := shared.StringProp(r.Data, "token")
 	if token == "" {
-		return loginResult{}, fmt.Errorf("login succeeded but returned no token")
+		return cachedSession{}, fmt.Errorf("switch-clinic succeeded but returned no token for clinic %s", clinic.auth.ClinicUID)
 	}
-	return loginResult{client, token}, nil
-}
-
-// ssoLoginError is the one actionable answer when no live or renewable SSO session exists.
-func ssoLoginError(env config.Env) error {
-	return fmt.Errorf("Copilot %[1]s SSO session missing or expired: run `copilot-mcp login --env %[1]s` (via npx: `npx -y https://github.com/belal-elsabbagh-apex/copilot-mcp/releases/latest/download/copilot-mcp.tgz login --env %[1]s`)", env) //nolint:staticcheck // ST1005: starts with the product name
-}
-
-// doRefresh re-mints a session's token pair from its refresh token (header `refreshcode`). Both
-// tokens are re-issued and the old refresh token stays valid, so sibling processes can refresh the
-// same session independently. The result carries old's other cookies.
-func doRefresh(ctx context.Context, be string, env config.Env, old map[string]string) (loginResult, error) {
-	client := newHTTPClient(be, env, nil)
-	r, err := client.Req(ctx, "GET", "/api/v1/physician/refresh", ReqBody{Header: map[string]string{"refreshcode": old["refreshToken"]}})
-	if err != nil {
-		return loginResult{}, err
-	}
-	if r.Status >= 400 {
-		return loginResult{}, fmt.Errorf("refresh failed %d: %s", r.Status, shared.SliceUTF16(r.Text, 300))
-	}
-	token, _ := shared.StringProp(r.Data, "token")
-	if token == "" {
-		return loginResult{}, fmt.Errorf("refresh succeeded but returned no token")
-	}
-	cookies := maps.Clone(old)
-	maps.Copy(cookies, client.cookies())
-	cookies["token"] = token
-	if refreshToken, _ := shared.StringProp(r.Data, "refreshToken"); refreshToken != "" {
-		cookies["refreshToken"] = refreshToken
-	}
-	return loginResult{newHTTPClient(be, env, cookies), token}, nil
-}
-
-// renewSession renews key's cached session from its live refresh token. ok=false (a failed refresh
-// is logged) sends the caller to its next fallback; the caller validates and caches the result.
-func renewSession(ctx context.Context, env config.Env, be, key, scope string) (loginResult, bool) {
-	cached, ok := cacheRenewable(key)
-	if !ok || cached.Scope != scope {
-		return loginResult{}, false
-	}
-	lr, err := doRefresh(ctx, be, env, cached.Cookies)
-	if err != nil {
-		slog.Warn("session refresh failed", "env", env, "scope", scope, "err", err)
-		return loginResult{}, false
-	}
-	return lr, true
-}
-
-func doSwitchClinic(ctx context.Context, be string, env config.Env, cookies map[string]string, clinicUID string) (loginResult, error) {
-	client := newHTTPClient(be, env, cookies)
-	r, err := client.Req(ctx, "POST", "/api/v1/support/switch-clinic", ReqBody{JSON: map[string]any{"clinicUid": clinicUID}})
-	if err != nil {
-		return loginResult{}, err
-	}
-	if r.Status >= 400 {
-		return loginResult{}, fmt.Errorf("switch-clinic failed %d for clinic %s: %s", r.Status, clinicUID, shared.SliceUTF16(r.Text, 300))
-	}
-	token, _ := shared.StringProp(r.Data, "token")
-	if token == "" {
-		return loginResult{}, fmt.Errorf("switch-clinic succeeded but returned no token for clinic %s", clinicUID)
-	}
-	return loginResult{client, token}, nil
-}
-
-// ---- the chokepoint -----------------------------------------------------------
-
-// cachePut stores a session under key. A token with no readable `timestamp` claim is not cached
-// (fail closed rather than guess a TTL).
-func cachePut(key, scope string, lr loginResult, activeClinicID *int64) {
-	expiresAt, ok := TokenExpiry(lr.token)
-	if !ok || expiresAt <= 0 {
-		return
-	}
-	cachePutEntry(key, cachedSession{
-		Scope:          scope,
-		ActiveClinicID: activeClinicID,
-		Token:          lr.token,
-		Cookies:        lr.client.cookies(),
-		ExpiresAt:      expiresAt,
-	})
-}
-
-func sessionFromEntry(e cachedSession, env config.Env, be string, mode config.AuthMode, email, clinicUID string) Session {
-	return Session{
-		Client:         newHTTPClient(be, env, e.Cookies),
-		Env:            env,
-		Mode:           mode,
-		Email:          email,
-		ClinicUID:      clinicUID,
-		ActiveClinicID: e.ActiveClinicID,
-		Token:          e.Token,
-	}
-}
-
-func connectDirect(ctx context.Context, auth config.EnvAuth, env config.Env) (Session, error) {
-	key := SessionKey(env, auth.BE, auth.Email, "direct")
-	if cached, ok := cacheGet(key); ok {
-		return sessionFromEntry(cached, env, auth.BE, config.ModeDirect, auth.Email, ""), nil
-	}
-	lr, ok := renewSession(ctx, env, auth.BE, key, "direct")
-	if !ok {
-		var err error
-		if lr, err = doLogin(ctx, auth.BE, env, auth.Email, auth.Password, ""); err != nil {
-			return Session{}, err
-		}
-	}
-	activeClinicID := TokenClinicID(lr.token)
-	cachePut(key, "direct", lr, activeClinicID)
-	return Session{Client: lr.client, Env: env, Mode: config.ModeDirect, Email: auth.Email, ActiveClinicID: activeClinicID, Token: lr.token}, nil
-}
-
-// supportCookies is the clinic-less support session's cookies (cached under its own scope — it
-// survives every switch and is the cheap way to re-list clinics). Cold logins are single-flighted
-// on the support key so concurrent connects/ListClinics share ONE login.
-func supportCookies(ctx context.Context, env config.Env, be, email, password, totpSecret string) (map[string]string, error) {
-	key := SessionKey(env, be, email, "support")
-	cookies, err := shared.SingleFlight(ctx, &flights, key, func(ctx context.Context) (map[string]string, error) {
-		if cached, ok := cacheGet(key); ok {
-			return cached.Cookies, nil
-		}
-		if lr, ok := renewSession(ctx, env, be, key, "support"); ok {
-			cachePut(key, "support", lr, nil)
-			return lr.client.cookies(), nil
-		}
-		if password == "" {
-			return nil, ssoLoginError(env)
-		}
-		lr, err := doLogin(ctx, be, env, email, password, totpSecret)
-		if err != nil {
-			return nil, err
-		}
-		cachePut(key, "support", lr, nil)
-		return lr.client.cookies(), nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return maps.Clone(cookies), nil
-}
-
-func connectSupport(ctx context.Context, auth config.EnvAuth, env config.Env) (Session, error) {
-	scope := "clinic:" + auth.ClinicUID
-	key := SessionKey(env, auth.BE, auth.Email, scope)
-	if cached, ok := cacheGet(key); ok && cached.Scope == scope && sameClinicID(TokenClinicID(cached.Token), cached.ActiveClinicID) {
-		return sessionFromEntry(cached, env, auth.BE, config.ModeSupport, auth.Email, auth.ClinicUID), nil
-	}
-	if lr, ok := renewSession(ctx, env, auth.BE, key, scope); ok {
-		if id := TokenClinicID(lr.token); id != nil {
-			cachePut(key, scope, lr, id)
-			return Session{Client: lr.client, Env: env, Mode: config.ModeSupport, Email: auth.Email, ClinicUID: auth.ClinicUID, ActiveClinicID: id, Token: lr.token}, nil
-		}
-	}
-	cookies, err := supportCookies(ctx, env, auth.BE, auth.Email, auth.Password, auth.TOTPSecret)
-	if err != nil {
-		return Session{}, err
-	}
-	sw, err := doSwitchClinic(ctx, auth.BE, env, cookies, auth.ClinicUID)
-	if err != nil {
-		return Session{}, err
-	}
-	activeClinicID := TokenClinicID(sw.token)
+	activeClinicID := TokenClinicID(token)
 	if activeClinicID == nil {
-		return Session{}, fmt.Errorf("switch-clinic returned a clinic-less token for %s — refusing to use it", auth.ClinicUID)
+		return cachedSession{}, fmt.Errorf("switch-clinic returned a clinic-less token for %s — refusing to use it", clinic.auth.ClinicUID)
 	}
-	cachePut(key, scope, sw, activeClinicID)
-	return Session{Client: sw.client, Env: env, Mode: config.ModeSupport, Email: auth.Email, ClinicUID: auth.ClinicUID, ActiveClinicID: activeClinicID, Token: sw.token}, nil
+	// The jar must carry the switched token, never the Chrome one it was seeded with.
+	cookies := client.cookies()
+	cookies["token"] = token
+	expiresAt, _ := TokenExpiry(token)
+	return cachedSession{Scope: clinic.scope(), ActiveClinicID: activeClinicID, Token: token, Cookies: cookies, ExpiresAt: expiresAt}, nil
 }
 
-// Connect authenticates profile ("" = no profile) in env and returns its session, from cache when
-// a fresh one exists. Concurrent calls for the same (env, be, email, scope) share one login.
+// mintClinic reads Chrome once and returns a clinic session for that sign-in. With fromDisk, a
+// token another run switched from the same sign-in is reused.
+func mintClinic(ctx context.Context, clinic clinicRef, fromDisk bool) (cachedSession, error) {
+	access, webApp, err := readChrome(ctx, clinic.env, clinic.auth.FE, clinic.auth.BE)
+	if err != nil {
+		return cachedSession{}, err
+	}
+	var disk cachedSession
+	usable := false
+	if fromDisk {
+		disk, usable = diskSession(clinic.key)
+		usable = usable && disk.Scope == clinic.scope() && TokenClinicID(disk.Token) != nil && sameSignIn(disk.Token, access)
+	}
+	if usable && remaining(disk) > skew {
+		remember(clinic.key, disk)
+		return disk, nil
+	}
+	minted, err := switchClinic(ctx, clinic, access, webApp)
+	if err != nil {
+		if usable && remaining(disk) > chrome.MinLife {
+			slog.Warn("session re-mint failed; keeping the cached token", "env", clinic.env, "err", err)
+			remember(clinic.key, disk)
+			return disk, nil
+		}
+		return cachedSession{}, err
+	}
+	cachePut(clinic.key, minted)
+	return minted, nil
+}
+
+// clinicSession serves the held session until it is inside the skew, then re-mints; a failed
+// re-mint keeps a token that still works.
+func clinicSession(ctx context.Context, clinic clinicRef) (cachedSession, error) {
+	held, ok := heldSession(clinic.key)
+	if ok && remaining(held) > skew {
+		return held, nil
+	}
+	minted, err := mintClinic(ctx, clinic, true)
+	if err != nil && ok && remaining(held) > chrome.MinLife {
+		slog.Warn("session re-mint failed; keeping the held token", "env", clinic.env, "err", err)
+		return held, nil
+	}
+	return minted, err
+}
+
+// remintClinic replaces a token the BE rejected: drop it, read Chrome again, switch again.
+// Concurrent rejections share one re-mint.
+func remintClinic(ctx context.Context, clinic clinicRef, rejected string) (cachedSession, error) {
+	return shared.SingleFlight(ctx, &flights, "remint:"+clinic.key, func(ctx context.Context) (cachedSession, error) {
+		if held, ok := heldSession(clinic.key); ok && held.Token != rejected && remaining(held) > chrome.MinLife {
+			return held, nil
+		}
+		dropSession(clinic.key, rejected)
+		return mintClinic(ctx, clinic, false)
+	})
+}
+
+// sessionClient is a clinic session's Client: a 401 forgets the token, Reauth replaces it.
+type sessionClient struct {
+	*httpClient
+	clinic clinicRef
+}
+
+func (c *sessionClient) Req(ctx context.Context, method, path string, body ReqBody) (Response, error) {
+	sent := c.token()
+	r, err := c.httpClient.Req(ctx, method, path, body)
+	if err == nil && r.Status == http.StatusUnauthorized {
+		dropSession(c.clinic.key, sent)
+	}
+	return r, err
+}
+
+func (c *sessionClient) Reauth(ctx context.Context) error {
+	entry, err := remintClinic(ctx, c.clinic, c.token())
+	if err != nil {
+		return err
+	}
+	c.setCookies(entry.Cookies)
+	return nil
+}
+
+// Connect returns profile's clinic session in env, from cache while fresh. Concurrent calls for
+// the same (env, be, email, clinic) share one switch.
 func Connect(ctx context.Context, env config.Env, profile string) (Session, error) {
 	auth, err := config.ResolveAuth(profile, env)
 	if err != nil {
 		return Session{}, err
 	}
-	scope := "direct"
-	if auth.Mode == config.ModeSupport {
-		scope = "clinic:" + auth.ClinicUID
-	}
-	key := SessionKey(env, auth.BE, auth.Email, scope)
-	s, err := shared.SingleFlight(ctx, &flights, key, func(ctx context.Context) (Session, error) {
-		if auth.Mode == config.ModeSupport {
-			return connectSupport(ctx, auth, env)
-		}
-		return connectDirect(ctx, auth, env)
+	clinic := clinicRef{env: env, auth: auth}
+	clinic.key = SessionKey(env, auth.BE, auth.Email, clinic.scope())
+	entry, err := shared.SingleFlight(ctx, &flights, clinic.key, func(ctx context.Context) (cachedSession, error) {
+		return clinicSession(ctx, clinic)
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	s.Profile = profile
-	return s, nil
+	// Non-nil: switchClinic and the disk read both require the claim.
+	activeClinicID := *TokenClinicID(entry.Token)
+	return Session{
+		Client:         &sessionClient{httpClient: newHTTPClient(auth.BE, env, entry.Cookies), clinic: clinic},
+		Env:            env,
+		Profile:        profile,
+		ClinicUID:      auth.ClinicUID,
+		ActiveClinicID: activeClinicID,
+		Token:          entry.Token,
+	}, nil
 }
 
-// ListClinics lists the support account's clinics for env (the only other support-login caller).
+// ListClinics lists the support account's clinics for env.
 func ListClinics(ctx context.Context, env config.Env) ([]Clinic, error) {
 	support, err := config.ResolveSupport(env)
 	if err != nil {
 		return nil, err
 	}
-	cookies, err := supportCookies(ctx, env, support.BE, support.Email, support.Password, support.TOTPSecret)
+	access, webApp, err := readChrome(ctx, env, support.FE, support.BE)
 	if err != nil {
 		return nil, err
 	}
-	r, err := newHTTPClient(support.BE, env, cookies).Req(ctx, "GET", "/api/v1/support/clinics", ReqBody{})
+	r, err := newHTTPClient(support.BE, env, map[string]string{"token": access}).Req(ctx, "GET", "/api/v1/support/clinics", ReqBody{})
 	if err != nil {
 		return nil, err
+	}
+	if r.Status == http.StatusUnauthorized {
+		return nil, signedOut(env, webApp)
 	}
 	if r.Status >= 400 {
 		return nil, fmt.Errorf("list clinics failed %d: %s", r.Status, shared.SliceUTF16(r.Text, 300))
@@ -375,6 +367,3 @@ func ClinicOwnerEmail(ctx context.Context, env config.Env, clinicUID string) (st
 	}
 	return "", nil
 }
-
-// skew is how long before a token's expiry a cached session stops being served.
-const skew = 10 * time.Minute

@@ -41,6 +41,11 @@ func queued(env config.Env, rs ...Response) *fakeClient {
 	}}
 }
 
+func (f *fakeClient) Reauth(context.Context) error {
+	f.calls = append(f.calls, call{Method: "REAUTH"})
+	return nil
+}
+
 func (f *fakeClient) paths() []string {
 	out := make([]string, len(f.calls))
 	for i, c := range f.calls {

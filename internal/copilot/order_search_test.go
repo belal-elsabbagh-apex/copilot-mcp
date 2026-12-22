@@ -129,7 +129,7 @@ func TestStripFilterEchoedFields(t *testing.T) {
 	}
 }
 
-func TestSearchOrdersLogsInResolvesNamesPostsTheBuiltBodyAndMapsRows(t *testing.T) {
+func TestSearchOrdersConnectsResolvesNamesPostsTheBuiltBodyAndMapsRows(t *testing.T) {
 	be := setup(t, map[string]any{"sessionCache": false})
 	be.handler = func(w http.ResponseWriter, p string) {
 		switch p {
@@ -145,7 +145,7 @@ func TestSearchOrdersLogsInResolvesNamesPostsTheBuiltBodyAndMapsRows(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(be.paths(), []string{loginPath, "/api/v1/orders/authorizationInsuranceNames", "/api/v1/orders/filter"}) {
+	if !slices.Equal(be.paths(), []string{switchPath, "/api/v1/orders/authorizationInsuranceNames", "/api/v1/orders/filter"}) {
 		t.Fatalf("paths = %v", be.paths())
 	}
 	if be.bodies[2]["insurances"] != `["OPTUM CARE NETWORK"]` || be.bodies[2]["type"] != "Outbound Referral" {

@@ -67,11 +67,8 @@ func newApexStub(t *testing.T) *apexStub {
 // useConfig writes the config (apex nil = no apex section) and clears the Apex env fallbacks.
 func useConfig(t *testing.T, apexSection map[string]any) {
 	t.Helper()
-	creds := func(n string) map[string]any {
-		return map[string]any{"be": "https://be." + n + ".example.com", "email": n + "@x.com", "password": "pw"}
-	}
 	cfg := map[string]any{
-		"copilot": map[string]any{"sessionCache": false, "prod": creds("prod"), "pre_prod": creds("preprod")},
+		"copilot": map[string]any{"sessionCache": false},
 		"uipath":  map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "b"},
 	}
 	if apexSection != nil {
@@ -90,6 +87,7 @@ func useConfig(t *testing.T, apexSection map[string]any) {
 	config.ResetForTest()
 	apex.ResetClient()
 	t.Cleanup(func() { config.ResetForTest(); apex.ResetClient() })
+	t.Cleanup(copilot.SetTokenSourceForTest(func(ctx context.Context, _ []string) (string, error) { return "", ctx.Err() }))
 }
 
 func runApexProbes(t *testing.T) []Check {
@@ -227,7 +225,7 @@ func TestRunProbesEveryEnvInFixedOrderAndOneFailureNeverAbortsTheOthers(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "copilot prod auth,copilot pre_prod auth,copilot prod clinic scope,copilot pre_prod clinic scope,uipath prod folder,uipath pre_prod folder,apex config"
+	want := "chrome prod session,chrome pre_prod session,copilot prod auth,copilot pre_prod auth,copilot prod clinic scope,copilot pre_prod clinic scope,uipath prod folder,uipath pre_prod folder,apex config"
 	var got []string
 	for _, c := range rep.Checks {
 		got = append(got, c.Name)
@@ -251,14 +249,17 @@ func TestClinicScopeCountsVisibleLocationsAndFailsOnBEError(t *testing.T) {
 			_, _ = w.Write([]byte(`{"locations":["a","b"]}`))
 			return
 		}
-		claims, _ := json.Marshal(map[string]any{"id": 1, "timestamp": time.Now().Add(time.Hour).UnixMilli()})
+		claims, _ := json.Marshal(map[string]any{"id": 1, "activeClinicId": 25, "timestamp": time.Now().Add(time.Hour).UnixMilli()})
 		fmt.Fprintf(w, `{"token":"h.%s.s"}`, base64.StdEncoding.EncodeToString(claims))
 	}))
 	t.Cleanup(be.Close)
-	creds := map[string]any{"be": be.URL, "email": "e@x.com", "password": "pw"}
 	cfg, _ := json.Marshal(map[string]any{
-		"copilot": map[string]any{"sessionCache": false, "prod": creds, "pre_prod": creds},
-		"uipath":  map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "b"},
+		"copilot": map[string]any{
+			"sessionCache": false,
+			"support":      map[string]any{"prod": map[string]any{"be": be.URL, "email": "e@x.com"}},
+			"profiles":     map[string]any{"ossm": map[string]any{"prod": map[string]any{"clinicUid": "b58a95cf-e53d-4eae-bf86-9a57ad624022"}}},
+		},
+		"uipath": map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "b"},
 	})
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, cfg, 0o600); err != nil {
@@ -268,12 +269,13 @@ func TestClinicScopeCountsVisibleLocationsAndFailsOnBEError(t *testing.T) {
 	config.ResetForTest()
 	copilot.ResetSessionCacheForTest()
 	t.Cleanup(func() { config.ResetForTest(); copilot.ResetSessionCacheForTest() })
+	t.Cleanup(copilot.SetTokenSourceForTest(func(context.Context, []string) (string, error) { return "chrome-token", nil }))
 
-	if got, err := clinicScope(t.Context(), config.Prod, ""); err != nil || got != "2 locations visible" {
-		t.Errorf("clinicScope = %q, %v; want \"2 locations visible\"", got, err)
+	if got, err := clinicScope(t.Context(), config.Prod, "ossm"); err != nil || got != "2 locations visible (activeClinicId=25)" {
+		t.Errorf("clinicScope = %q, %v; want \"2 locations visible (activeClinicId=25)\"", got, err)
 	}
 	status = http.StatusForbidden
-	if _, err := clinicScope(t.Context(), config.Prod, ""); err == nil || !strings.Contains(err.Error(), "GET /orders/locations failed 403") {
+	if _, err := clinicScope(t.Context(), config.Prod, "ossm"); err == nil || !strings.Contains(err.Error(), "GET /orders/locations failed 403") {
 		t.Errorf("clinicScope error = %v, want the 403 reported", err)
 	}
 }

@@ -90,7 +90,7 @@ type putFn func(body map[string]any, label string) error
 
 func mkPut(ctx context.Context, c Client, uid string, onProgress MintProgress) putFn {
 	return func(body map[string]any, label string) error {
-		r, err := ReqWithRefresh(ctx, c, "PUT", "/api/v1/orders/"+uid, ReqBody{JSON: body})
+		r, err := ReqWithReauth(ctx, c, "PUT", "/api/v1/orders/"+uid, ReqBody{JSON: body})
 		if err != nil {
 			return err
 		}

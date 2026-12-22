@@ -17,17 +17,19 @@ func envCreds(name string) map[string]any {
 }
 
 func fixture() map[string]any {
+	clinic := func(uid string) map[string]any { return map[string]any{"clinicUid": uid} }
 	return map[string]any{
 		"copilot": map[string]any{
 			"sessionCache": false,
-			"prod":         envCreds("prod"),
-			"pre_prod":     envCreds("preprod"),
-			"support":      map[string]any{"prod": envCreds("support-prod")},
+			// leftovers of password login: ignored
+			"prod":     envCreds("prod"),
+			"pre_prod": envCreds("preprod"),
+			"support":  map[string]any{"prod": map[string]any{"be": "https://be.support-prod.example.com", "email": "support-prod@example.com", "fe": "https://web.example.com"}},
 			"profiles": map[string]any{
-				"ossm": map[string]any{"prod": envCreds("ossm-prod"), "pre_prod": envCreds("ossm-preprod")},
-				// prod migrated to support-account auth; pre_prod still a direct login.
+				"ossm": map[string]any{"prod": clinic("a1111111-1111-1111-1111-111111111111"), "pre_prod": clinic("a1111111-1111-1111-1111-111111111111")},
+				// an old direct login (pre_prod) must still load.
 				"kafri": map[string]any{
-					"prod":     map[string]any{"clinicUid": "b58a95cf-e53d-4eae-bf86-9a57ad624022"},
+					"prod":     clinic("b58a95cf-e53d-4eae-bf86-9a57ad624022"),
 					"pre_prod": envCreds("kafri-preprod"),
 				},
 				// carries BOTH — clinicUid must win (mid-migration shape).
@@ -35,7 +37,7 @@ func fixture() map[string]any {
 					"be": "https://be.both-prod.example.com", "email": "both-prod@example.com", "password": "pw",
 					"clinicUid": "c741d791-3e3b-4102-b95c-f94549949c9a",
 				}},
-				"prodonly": map[string]any{"prod": envCreds("prodonly")},
+				"prodonly": map[string]any{"prod": clinic("d1111111-1111-1111-1111-111111111111")},
 			},
 		},
 		"uipath": map[string]any{
@@ -93,40 +95,18 @@ func wantErr(t *testing.T, err error, substr string) {
 	}
 }
 
-func TestResolveAuthFallsBackToTopLevelPairWithoutProfile(t *testing.T) {
+func TestResolveAuthRefusesNoProfileAndADirectOnlyEntry(t *testing.T) {
 	withConfig(t, fixture())
-	want := EnvAuth{Mode: ModeDirect, BE: "https://be.prod.example.com", Email: "prod@example.com", Password: "pw"}
-	if got := mustAuth(t, "", Prod); got != want {
-		t.Errorf("prod = %+v, want %+v", got, want)
-	}
-	if got := mustAuth(t, "", PreProd).Email; got != "preprod@example.com" {
-		t.Errorf("pre_prod email = %q", got)
-	}
-}
-
-func TestResolveAuthDirectProfileStaysDirectInBothEnvs(t *testing.T) {
-	withConfig(t, fixture())
-	want := EnvAuth{Mode: ModeDirect, BE: "https://be.ossm-prod.example.com", Email: "ossm-prod@example.com", Password: "pw"}
-	if got := mustAuth(t, "ossm", Prod); got != want {
-		t.Errorf("got %+v, want %+v", got, want)
-	}
-	if got := mustAuth(t, "ossm", PreProd).Mode; got != ModeDirect {
-		t.Errorf("pre_prod mode = %s", got)
-	}
+	_, err := ResolveAuth("", Prod)
+	wantErr(t, err, "a profile is required")
+	_, err = ResolveAuth("kafri", PreProd)
+	wantErr(t, err, "profile 'kafri' has no pre_prod clinicUid")
 }
 
 func TestResolveAuthClinicUIDUsesSupportAccount(t *testing.T) {
 	withConfig(t, fixture())
-	want := EnvAuth{Mode: ModeSupport, BE: "https://be.support-prod.example.com", Email: "support-prod@example.com", Password: "pw", ClinicUID: "b58a95cf-e53d-4eae-bf86-9a57ad624022"}
+	want := EnvAuth{BE: "https://be.support-prod.example.com", Email: "support-prod@example.com", FE: "https://web.example.com", ClinicUID: "b58a95cf-e53d-4eae-bf86-9a57ad624022"}
 	if got := mustAuth(t, "kafri", Prod); got != want {
-		t.Errorf("got %+v, want %+v", got, want)
-	}
-}
-
-func TestResolveAuthNonMigratedEnvStillLogsInDirectly(t *testing.T) {
-	withConfig(t, fixture())
-	want := EnvAuth{Mode: ModeDirect, BE: "https://be.kafri-preprod.example.com", Email: "kafri-preprod@example.com", Password: "pw"}
-	if got := mustAuth(t, "kafri", PreProd); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -134,8 +114,8 @@ func TestResolveAuthNonMigratedEnvStillLogsInDirectly(t *testing.T) {
 func TestResolveAuthClinicUIDWinsOverCredentialsOnSameEntry(t *testing.T) {
 	withConfig(t, fixture())
 	got := mustAuth(t, "both", Prod)
-	if got.Mode != ModeSupport || got.Email != "support-prod@example.com" {
-		t.Errorf("got %+v, want support mode with the support account", got)
+	if got.Email != "support-prod@example.com" || got.ClinicUID == "" {
+		t.Errorf("got %+v, want the support account with a clinicUid", got)
 	}
 	// be may be overridden per profile; the account is the support account's.
 	if got.BE != "https://be.both-prod.example.com" {
@@ -160,13 +140,13 @@ func TestResolveAuthUnknownProfileAndMissingEnv(t *testing.T) {
 	wantErr(t, err, "has no pre_prod auth")
 }
 
-func TestLoadRejectsEnvEntryWithNeitherClinicUIDNorFullCredentials(t *testing.T) {
+func TestAnEnvEntryWithoutClinicUIDLoadsButDoesNotResolve(t *testing.T) {
 	f := fixture()
 	profiles := f["copilot"].(map[string]any)["profiles"].(map[string]any)
 	profiles["broken"] = map[string]any{"prod": map[string]any{"be": "https://x.example.com"}}
 	withConfig(t, f)
 	_, err := ResolveAuth("broken", Prod)
-	wantErr(t, err, "copilot.profiles.broken.prod: needs either clinicUid")
+	wantErr(t, err, "has no prod clinicUid")
 }
 
 func TestResolveSupportReturnsConfiguredAccount(t *testing.T) {
@@ -177,23 +157,16 @@ func TestResolveSupportReturnsConfiguredAccount(t *testing.T) {
 	}
 }
 
-func TestSSOOnlySupportAccountNeedsNoPasswordButDirectLoginsStillDo(t *testing.T) {
+func TestKeysLeftFromPasswordLoginStillLoad(t *testing.T) {
 	f := fixture()
-	cp := f["copilot"].(map[string]any)
-	cp["support"] = map[string]any{"prod": map[string]any{"be": "https://be.sso.example.com", "email": "sso@example.com", "ssoSlug": "my-slug"}}
+	sup := f["copilot"].(map[string]any)["support"].(map[string]any)["prod"].(map[string]any)
+	sup["password"] = "pw"
+	sup["totpSecret"] = "x"
+	sup["ssoSlug"] = "s"
 	withConfig(t, f)
-	got := mustAuth(t, "kafri", Prod)
-	if got.Mode != ModeSupport || got.Password != "" || got.Email != "sso@example.com" {
-		t.Errorf("got %+v, want support mode without a password", got)
-	}
-	if s, err := ResolveSupport(Prod); err != nil || s.SSOSlug != "my-slug" {
+	if s, err := ResolveSupport(Prod); err != nil || s.Email != "support-prod@example.com" {
 		t.Errorf("support = %+v, %v", s, err)
 	}
-
-	cp["prod"] = map[string]any{"be": "https://be.prod.example.com", "email": "prod@example.com"}
-	withConfig(t, f)
-	_, err := ResolveAuth("", Prod)
-	wantErr(t, err, "copilot.prod.password: Required")
 }
 
 func TestSessionCacheEnabledHonoursExplicitFalse(t *testing.T) {
@@ -292,7 +265,7 @@ func TestLegacySplitFilesAssembleTheSingleFileShape(t *testing.T) {
 	t.Setenv("COPILOT_MCP_LOCAL_DIR", dir)
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	if got := mustAuth(t, "", Prod).Email; got != "prod@example.com" {
+	if got := mustAuth(t, "ossm", Prod).Email; got != "support-prod@example.com" {
 		t.Errorf("email = %q", got)
 	}
 }
@@ -457,14 +430,14 @@ func TestApexWriteGuardSettingsPassThroughAndUnsetStayAbsent(t *testing.T) {
 
 func TestLoadPicksUpEditedFileOnNextCall(t *testing.T) {
 	path := withConfig(t, fixture())
-	if got := mustAuth(t, "", Prod).Email; got != "prod@example.com" {
+	if got := mustAuth(t, "ossm", Prod).Email; got != "support-prod@example.com" {
 		t.Fatalf("before = %q", got)
 	}
 	f := fixture()
-	f["copilot"].(map[string]any)["prod"] = envCreds("prod-v2")
+	f["copilot"].(map[string]any)["support"].(map[string]any)["prod"].(map[string]any)["email"] = "support-v2@example.com"
 	writeJSON(t, path, f)
 	touch(t, path)
-	if got := mustAuth(t, "", Prod).Email; got != "prod-v2@example.com" {
+	if got := mustAuth(t, "ossm", Prod).Email; got != "support-v2@example.com" {
 		t.Errorf("after = %q", got)
 	}
 }
@@ -474,13 +447,13 @@ func TestOnReloadFiresOnReloadButNotOnFirstLoad(t *testing.T) {
 	var events []ReloadInfo
 	unsubscribe := OnReload(func(i ReloadInfo) { events = append(events, i) })
 	defer unsubscribe()
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 	if len(events) != 0 {
 		t.Fatalf("events after first load = %v", events)
 	}
 	writeJSON(t, path, fixture())
 	touch(t, path)
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 	if len(events) != 1 || events[0].Source != path {
 		t.Errorf("events = %v, want one for %s", events, path)
 	}
@@ -490,7 +463,7 @@ func TestOnReloadFiresOnReloadButNotOnFirstLoad(t *testing.T) {
 	if err := os.Chtimes(path, future, future); err != nil {
 		t.Fatal(err)
 	}
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 	if len(events) != 1 {
 		t.Errorf("unsubscribed listener still fired: %v", events)
 	}
@@ -499,26 +472,26 @@ func TestOnReloadFiresOnReloadButNotOnFirstLoad(t *testing.T) {
 func TestOnReloadPanickingListenerNeverBreaksLoading(t *testing.T) {
 	path := withConfig(t, fixture())
 	defer OnReload(func(ReloadInfo) { panic("bad listener") })()
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 	touch(t, path)
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 }
 
 func TestLoadFailsClosedOnInvalidEditThenRecovers(t *testing.T) {
 	path := withConfig(t, fixture())
-	mustAuth(t, "", Prod)
+	mustAuth(t, "ossm", Prod)
 	if err := os.WriteFile(path, []byte("{ not valid json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	touch(t, path)
-	_, err := ResolveAuth("", Prod)
+	_, err := ResolveAuth("ossm", Prod)
 	wantErr(t, err, "not valid JSON")
 	writeJSON(t, path, fixture())
 	future := time.Now().Add(4 * time.Second)
 	if err := os.Chtimes(path, future, future); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustAuth(t, "", Prod).Email; got != "prod@example.com" {
+	if got := mustAuth(t, "ossm", Prod).Email; got != "support-prod@example.com" {
 		t.Errorf("after fix = %q", got)
 	}
 }
@@ -556,7 +529,7 @@ func TestDefaultFilenamePrefersNewNameThenFallsBackToLegacy(t *testing.T) {
 			writeJSON(t, filepath.Join(dir, tc.file), fixture())
 			ResetForTest()
 			t.Cleanup(ResetForTest)
-			if got := mustAuth(t, "", Prod).Email; got != "prod@example.com" {
+			if got := mustAuth(t, "ossm", Prod).Email; got != "support-prod@example.com" {
 				t.Errorf("email = %q", got)
 			}
 		})

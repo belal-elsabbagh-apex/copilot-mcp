@@ -50,7 +50,8 @@ direction, never upward (a cycle means: move the smaller piece down a layer):
 
 ```
 shared ← config ← {reference, memo} ← orchestrator ← {uipath, apex} ← backends ← sweep ← server ← cmd/copilot-mcp
-copilot (+ copilot/settings) sits beside orchestrator: it imports shared, config and memo (never orchestrator, uipath or apex).
+copilot (+ copilot/settings) sits beside orchestrator: it imports shared, config, memo and chrome (never orchestrator, uipath or apex).
+chrome imports shared only.
 queueitem imports copilot + reference + config + shared (not backends); doctor imports copilot, uipath and apex directly.
 memo imports config (cache dir, disk-cache switch, reload hook) and is used by copilot, uipath and apex.
 ```
@@ -65,6 +66,8 @@ memo imports config (cache dir, disk-cache switch, reload hook) and is used by c
 - `internal/config` — validated config loading (`Load`, live reload by file mtime, `OnReload`),
   `ResolveAuth` / `ResolveSupport` / `ListProfiles`, `ResolveApex`, `Uipath()`, `Feedback()`. `Env`
   (`config.Prod`, `config.PreProd`). `ApexNotConfiguredError` lives here so config never imports apex.
+- `internal/chrome` — reads the Copilot session from the user's Google Chrome cookies (macOS only; `sqlite3` and
+  the Keychain are injected ports, so tests need neither).
 - `internal/shared` — the one copy of every cross-cutting helper (don't re-add a local one):
   `Expected`/`ExpectedError`/`Expectedf`/`IsExpected`; `Prop`/`StringProp`/`SafeJSONParse`/`Str`/`NonEmpty`; the
   three-state `Field` + `Pass`/`Coalesce` (JS `??` chains) + `NPIField`; `MarshalJSON` (JSON without HTML escaping);
@@ -106,19 +109,17 @@ Concepts:
   `internal/uipath`, and the Apex orchestrator via `internal/apex/client.go`. Each Copilot tenant exists
   per-env (`prod` / `pre_prod`); both orchestrators sit behind `orchestrator.Backend`.
 - **Config**: one validated config (single-file `COPILOT_MCP_CONFIG`, or split legacy files via
-  `COPILOT_MCP_LOCAL_DIR`). `config.ResolveAuth(profile, env)` returns an `EnvAuth` with `Mode` `ModeSupport`
-  (a `ClinicUID` pointer — creds come from `config.ResolveSupport(env)`, i.e. `copilot.support.<env>`) or
-  `ModeDirect` (the profile entry's own `be`/`email`/`password`). Profiles are dynamic — read them with
+  `COPILOT_MCP_LOCAL_DIR`). `config.ResolveAuth(profile, env)` returns an `EnvAuth` naming the clinic
+  (`copilot.profiles.<name>.<env>.clinicUid`) and the support account (`copilot.support.<env>`). Profiles are dynamic — read them with
   `config.ListProfiles()`; never hardcode profile names. Reloads fire `config.OnReload` listeners (they flush
   every cache and token below).
 - **`copilot/session.go`** is the single auth chokepoint for the Copilot BE — nothing else may POST
-  `physician/login` or `support/switch-clinic`. `Connect(ctx, env, profile)` resolves the `EnvAuth` and either
-  logs in directly or logs in the support account then switch-clinics, returning a `Session`. Sessions are
-  cached by `SessionKey(env, be, email, scope)` in memory and, by default, on disk
-  (`~/.cache/copilot-mcp/sessions.json`, mode `0600`, `COPILOT_MCP_CACHE` / `$XDG_CACHE_HOME` override;
-  `copilot.sessionCache: false` disables disk), single-flighted (`shared.SingleFlight`) on the final key for every scope (direct,
-  clinic-less support, clinic) so concurrent tool calls never double-login, and TTL-aware from the JWT's own
-  expiry claim. `ListClinics` (backs `list_clinics`) shares that single-flight.
+  `support/switch-clinic`. `Connect(ctx, env, profile)` resolves the `EnvAuth` (a clinicUid) and switches the Chrome
+  access token into that clinic, returning a `Session`. Sessions are cached by `SessionKey(env, be, email, scope)` in
+  memory and, by default, on disk (`~/.cache/copilot-mcp/sessions.json`, mode `0600`, `COPILOT_MCP_CACHE` /
+  `$XDG_CACHE_HOME` override; `copilot.sessionCache: false` disables disk; apex-auth-submit reads this file),
+  single-flighted (`shared.SingleFlight`), and re-minted 10 minutes before the JWT's own expiry. `ListClinics` (backs
+  `list_clinics`) uses the Chrome token directly.
 - **`copilot/settings/`** (`diff_settings` / `get_settings` / `plan_settings_sync` / `apply_settings_sync`):
   `SettingsCatalog` (`catalog.go`) is one data table of sections (`SettingsSection`, `types.go`); a section
   optionally carries a `Sync SectionSyncer` (see the Invariants entry below) — specialities and orders are the
@@ -158,15 +159,13 @@ Concepts:
   orchestrators authenticate globally. UiPath: `uipath.oauth` (client-credentials, tried first) and/or the
   static `uipath.bearer` PAT (fallback; `resolveBearerToken` in `uipath/auth.go`, the chokepoint every request
   calls). Apex: one login (`apex/session.go`; requests go through `apex/client.go`). Still never default `env`.
-- **Copilot BE auth is one chokepoint, two modes, and a shared session cache.** `copilot.Connect` is the ONLY
-  place allowed to POST `physician/login` or `support/switch-clinic` — do not add a second call site. A
-  profile's env entry is either support mode (a `clinicUid` pointer; creds from `copilot.support.<env>`,
-  shared across every profile using that mode) or direct mode (own `be`/`email`/`password`); `clinicUid` wins
-  if an entry carries both. Sessions are cached by `(env, be, email, scope)`, single-flighted, and TTL-aware
-  from the JWT's own expiry claim (10-minute skew) — this is what keeps the support account's 10 logins / 15
-  min budget from being burned. Disk persistence is on by default (`copilot.sessionCache: false` disables it;
-  `COPILOT_MCP_CACHE` overrides the path), is written via a unique temp file + rename, and never holds the
-  account email (cache keys are hashed).
+- **Copilot BE auth is one chokepoint, and the server never signs in.** A new Copilot sign-in invalidates the
+  previous one, so the only session is the one in the user's own Google Chrome: no password, TOTP, login browser,
+  refresh token or call that renews or creates a session. `copilot.Connect` is the ONLY place allowed to POST
+  `support/switch-clinic`. Never write the Chrome session to disk, and never log, print or pass on a command line any
+  token, cookie value or the Keychain password. A disk entry is served only when its `sessionAuthAt` claim equals the
+  current Chrome token's. A 401 drops the token; only `ReqWithReauth` call sites retry, once. Other tools' entries in
+  `sessions.json` are kept as they are. The file never holds the account email (cache keys are hashed).
 - **stdout is the JSON-RPC channel.** Never `fmt.Print*` / `log.Print*` / `os.Stdout` in non-test code
   (currently none exist). Diagnostics go to `slog`, which `server.InstallLogging()` points at stderr; use
   `s.mcpLog()` for client-visible logs; stderr level via `LOG_LEVEL=debug` / `COPILOT_MCP_DEBUG=1`. The

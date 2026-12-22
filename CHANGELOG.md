@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-22
+
+### Changed
+
+- **Breaking: the Copilot session comes only from your own Google Chrome** (macOS only). A new Copilot sign-in now
+  invalidates the previous one, so the server never signs in: it reads the access-token cookie of the newest sign-in
+  from your Chrome profiles and switches it into the profile's clinic. Expect one Keychain prompt ("Chrome Safe
+  Storage") per server process, and give the app that runs the server Full Disk Access if macOS refuses the read.
+- **Breaking: every profile env is a `clinicUid`.** `copilot.support.<env>` is now `{ be, email, fe }`; `fe` is
+  required for `pre_prod`. A profile env without `clinicUid` fails when used, with a message saying so.
+- A 401 (or 403 `missing_token`) on a retried order write re-reads Chrome, switches again and retries once.
+- A cached session in `sessions.json` is reused after a restart only if it came from the current Chrome sign-in;
+  entries written by older versions are ignored. The file now holds switched clinic sessions only from this server,
+  with no refresh token.
+- `doctor` reports the Chrome sign-in per env.
+
+### Removed
+
+- **Breaking: `copilot-mcp login`** and its dedicated browser (`COPILOT_MCP_CHROME`); the command now prints where to
+  sign in and exits non-zero.
+- **Breaking: password, TOTP and refresh-token sign-in**, direct email/password profiles and the top-level
+  `copilot.prod` / `copilot.pre_prod` credentials. The `password`, `totpSecret` and `ssoSlug` keys are ignored.
+
 ## [4.0.0] - 2026-12-20
 
 ### Added

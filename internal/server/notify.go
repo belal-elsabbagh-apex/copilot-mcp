@@ -50,7 +50,7 @@ func stepProgress(ctx context.Context, req *mcp.CallToolRequest) shared.StepProg
 }
 
 // withHeartbeat emits an elapsed-time heartbeat while work is in flight, then stops. For tools
-// that are slow because of ONE long round-trip (Orchestrator queue/job reads, a BE login) — there
+// that are slow because of ONE long round-trip (Orchestrator queue/job reads, a BE connect) — there
 // is no step sequence to count, so this reports time, not steps: progress is the tick number
 // (monotonic, as the spec requires) and the message carries the elapsed seconds.
 //

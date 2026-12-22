@@ -62,7 +62,7 @@ func TestContentBuilderPlusUipathSerializerReproduceShippedV1331Output(t *testin
 	built := queueitem.Assemble(queueitem.AssembleInput{
 		Order: copilot.BeOrder(readJSON(t, "order.json")), OrderUID: orderUID, Profile: "ossm", Env: config.PreProd,
 		AutomationID: "21a5ab32-817c-4a4a-95a0-bff16605ca6b",
-		Token:        "eyJhbGciOiJub25lIn0.eyJpZCI6NDJ9.sig", PhysicianID: 42.0, SupportMode: true, ProviderMail: "owner@example.com",
+		Token:        "eyJhbGciOiJub25lIn0.eyJpZCI6NDJ9.sig", PhysicianID: 42.0, ProviderMail: "owner@example.com",
 	})
 	p, err := uipath.Backend.BuildQueueItemPayload(t.Context(), orchestrator.QueueItemPayloadArgs{
 		Env: config.PreProd, QueueName: built.QueueName, OrderUID: orderUID, Content: built.Content, BeBase: "https://be.preprod.example.com",

@@ -379,7 +379,7 @@ type OrderFilterOptions struct {
 	Specialities []SpecialityOption `json:"specialities"`
 }
 
-// GetOrderFilterOptions logs in and reads the option routes.
+// GetOrderFilterOptions connects and reads the option routes.
 func GetOrderFilterOptions(ctx context.Context, env config.Env, profile string) (OrderFilterOptions, error) {
 	s, err := Connect(ctx, env, profile)
 	if err != nil {
