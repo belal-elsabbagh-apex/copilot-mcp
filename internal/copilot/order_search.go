@@ -218,7 +218,7 @@ type SearchOrdersResult struct {
 	Resolved              []string       `json:"resolved,omitempty"`
 }
 
-// SearchOrders logs in, resolves filter names, POSTs /orders/filter with the built body, and maps
+// SearchOrders connects, resolves filter names, POSTs /orders/filter with the built body, and maps
 // the rows.
 func SearchOrders(ctx context.Context, a SearchOrdersArgs) (SearchOrdersResult, error) {
 	s, err := Connect(ctx, a.Env, a.Profile)
@@ -248,7 +248,7 @@ func SearchOrders(ctx context.Context, a SearchOrdersArgs) (SearchOrdersResult, 
 	}, nil
 }
 
-// GetOrderCategoryStats logs in, resolves filter names, and POSTs /orders/category/stats (no
+// GetOrderCategoryStats connects, resolves filter names, and POSTs /orders/category/stats (no
 // paging fields). The BE response is passed through; when names were resolved, a top-level
 // `resolved` key carries the notes (absent otherwise).
 func GetOrderCategoryStats(ctx context.Context, a CategoryStatsArgs) (map[string]any, error) {

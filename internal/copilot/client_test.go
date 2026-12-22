@@ -99,21 +99,31 @@ func TestNormalizeOrderIsTheStatusSubset(t *testing.T) {
 	}
 }
 
-func TestReqWithRefreshRetriesOnceOnMissingToken(t *testing.T) {
-	f := queued("", Response{Status: 403, Text: "missing_token"}, Response{Status: 200}, Response{Status: 200, Data: map[string]any{"ok": true}})
-	r, err := ReqWithRefresh(t.Context(), f, "PUT", "/api/v1/orders/u1", ReqBody{JSON: map[string]any{"a": 1}})
-	if err != nil || r.Status != 200 {
-		t.Fatalf("r = %+v, err = %v", r, err)
-	}
-	want := []string{"PUT /api/v1/orders/u1", "GET /api/v1/physician/refresh", "PUT /api/v1/orders/u1"}
-	if !slices.Equal(f.paths(), want) {
-		t.Errorf("calls = %v, want %v", f.paths(), want)
+func TestReqWithReauthRetriesOnceOnARejectedSession(t *testing.T) {
+	for _, rejection := range []Response{{Status: 403, Text: "missing_token"}, {Status: 401}} {
+		f := queued("", rejection, Response{Status: 200, Data: map[string]any{"ok": true}})
+		r, err := ReqWithReauth(t.Context(), f, "PUT", "/api/v1/orders/u1", ReqBody{JSON: map[string]any{"a": 1}})
+		if err != nil || r.Status != 200 {
+			t.Fatalf("r = %+v, err = %v", r, err)
+		}
+		want := []string{"PUT /api/v1/orders/u1", "REAUTH ", "PUT /api/v1/orders/u1"}
+		if !slices.Equal(f.paths(), want) {
+			t.Errorf("calls = %v, want %v", f.paths(), want)
+		}
 	}
 }
 
-func TestReqWithRefreshDoesNotRetryOtherForbiddens(t *testing.T) {
+func TestReqWithReauthNeverRetriesTwice(t *testing.T) {
+	f := queued("", Response{Status: 401}, Response{Status: 401})
+	r, _ := ReqWithReauth(t.Context(), f, "PUT", "/api/v1/orders/u1", ReqBody{})
+	if r.Status != 401 || len(f.calls) != 3 {
+		t.Errorf("status = %d, calls = %v; want 401 after 3 calls", r.Status, f.paths())
+	}
+}
+
+func TestReqWithReauthDoesNotRetryOtherForbiddens(t *testing.T) {
 	f := queued("", Response{Status: 403, Text: "forbidden"})
-	r, _ := ReqWithRefresh(t.Context(), f, "PUT", "/x", ReqBody{})
+	r, _ := ReqWithReauth(t.Context(), f, "PUT", "/x", ReqBody{})
 	if r.Status != 403 || len(f.calls) != 1 {
 		t.Errorf("status = %d, calls = %v; want one call", r.Status, f.paths())
 	}
@@ -122,13 +132,13 @@ func TestReqWithRefreshDoesNotRetryOtherForbiddens(t *testing.T) {
 func TestSubmitOrderRetriesThenVerifies(t *testing.T) {
 	noWaits(t)
 	f := queued(config.PreProd,
-		Response{Status: 403, Text: "missing_token"}, Response{Status: 200}, Response{Status: 200},
+		Response{Status: 403, Text: "missing_token"}, Response{Status: 200},
 		Response{Status: 200, Data: rows(map[string]any{"status": "inProgress"})})
 	v, err := SubmitOrder(t.Context(), f, "u1")
 	if err != nil || v == nil || v.Status.V != "inProgress" {
 		t.Fatalf("v = %+v, err = %v", v, err)
 	}
-	want := []string{"POST /api/v1/orders/u1/submit", "GET /api/v1/physician/refresh", "POST /api/v1/orders/u1/submit", "POST /api/v1/orders/filter"}
+	want := []string{"POST /api/v1/orders/u1/submit", "REAUTH ", "POST /api/v1/orders/u1/submit", "POST /api/v1/orders/filter"}
 	if !slices.Equal(f.paths(), want) {
 		t.Errorf("calls = %v, want %v", f.paths(), want)
 	}

@@ -81,7 +81,7 @@ All read tools here are READ-ONLY. Writes (`delete_preprod_order`, `create_prepr
 | `get_order_filter_options` | `env`, `profile` | The values the `search_orders` name filters resolve against: `locations` (names, plus `N/A`), `insurances`, `orderTypes`, `urgencies` and `specialities` (name, uid, order type, facilities with uids and their affiliates). |
 | `find_stuck_orders` | `env`, `profile`, `orchestrator?` | Scan recent orders in an env and flag ones sitting in a non-terminal status (default `inProgress`/`incomplete`/`pending`). Optional `crossCheck` correlates each to its queue item(s) and job(s) on UiPath and/or Apex (`orchestrator` omitted = both) for a coarse verdict using the latest attempt; adds `job-never-started` for an Apex job that failed before any worker claimed it. Each stuck order carries `orchestrator: { backend, verdict, … }`. |
 | `build_queue_item` | `env`, `profile`, `orchestrator` | Fetch an order and BUILD the queue-item request payload for the chosen orchestrator — never POSTs. `IsApproved` is always `false`. UiPath stringifies array/object fields as before; Apex keeps native types. Pair with `add_queue_item` to actually post it. |
-| `get_login_token` | `env`, `profile` | Log into the Copilot BE (reusing a cached session) and return the session JWT (the same token UiPath callbacks use as `SpecificContent.token`), plus `mode` (`support`/`direct`), `clinicUid`, and `activeClinicId`. Authenticates only — reads/writes no order data. |
+| `get_login_token` | `env`, `profile` | Return the clinic-scoped Copilot BE session JWT (the same token UiPath callbacks use as `SpecificContent.token`), switched from the session signed in to Copilot in your Google Chrome (or reused from cache), plus `mode` (always `support`), `clinicUid` and `activeClinicId`. Reads/writes no order data. |
 | `list_clinics` | `env` (no `profile` — see note above) | List the clinics the configured **support account** can switch into (`clinicUid`, name, last-active, owner email), each annotated with the config profile already mapped to it (`null` if unmapped). Use it to fill `copilot.profiles.<name>.<env>.clinicUid`. Requires `copilot.support.<env>`. |
 
 ### Orchestrator (UiPath + Apex) — reads
@@ -123,7 +123,7 @@ only settings tool that writes, and it's additive-only against pre-prod (never o
 
 | Tool | Args | What it does |
 |------|------|--------------|
-| `doctor` | `profile` | Probe the server's external connections — three checks per env (prod + pre-prod): Copilot BE auth (reusing a cached session; reports `mode` and, for support-account envs, the `activeClinicId` it switched to), a clinic-scope fingerprint (`GET /orders/locations`, which differs per clinic — the cheap proof a support session really landed on the intended clinic, not just that login succeeded), and one cheap UiPath Orchestrator call per env/folder. Reports what's reachable per check, plus which UiPath auth mode (`oauth`/`bearer`) is active. When Apex is configured it adds an Apex check: which config source supplied the credentials (file or env), that login succeeds, and that both folders resolve to ids. |
+| `doctor` | `profile` | Probe the server's external connections — four checks per env (prod + pre-prod): the Chrome sign-in (when it expires), Copilot BE auth (the `activeClinicId` it switched to), a clinic-scope fingerprint (`GET /orders/locations`, which differs per clinic — the cheap proof a support session really landed on the intended clinic, not just that login succeeded), and one cheap UiPath Orchestrator call per env/folder. Reports what's reachable per check, plus which UiPath auth mode (`oauth`/`bearer`) is active. When Apex is configured it adds an Apex check: which config source supplied the credentials (file or env), that login succeeds, and that both folders resolve to ids. |
 | `build_mcp_issue` | — | Compose a GitHub issue about **this MCP server** from a bug report or general feedback — no tool failure required. Posts nothing and holds no GitHub credentials; returns `title`/`body`/`labels` (+ a prefilled `url`) for the host's GitHub tooling to file. |
 
 ## Prompts
@@ -148,29 +148,20 @@ happens with the user's authorization.
 `send-mcp-feedback` (`summary`, optional `kind` = `bug` | `feedback`) turns a report about this server itself into a
 GitHub issue via `build_mcp_issue` and the host's GitHub tooling.
 
-## Signing in (SSO)
+## Signing in (Google Chrome)
 
-Support accounts sign in through Entra SSO, so the password login answers `403 SSO_REQUIRED`. Run once, and again
-whenever a tool reports `SSO session missing or expired`:
+This server never signs in, and holds no Copilot password, TOTP secret or refresh token. A new Copilot sign-in
+invalidates the previous one, so it uses the session you are already signed in to in your everyday Google Chrome.
 
-```sh
-copilot-mcp login --env prod        # or --env pre_prod; via npx: npx -y <release tgz URL> login --env prod
-```
+1. Sign in to the Copilot web app in Chrome as the support account (prod: <https://copilot.apexmedical.ai>; pre_prod:
+   the `copilot.support.pre_prod.fe` URL).
+2. Run the tool. The server reads the access-token cookie from your Chrome profiles (the newest sign-in wins) and
+   switches it into the profile's clinic, which signs nothing out.
 
-If the web app signs straight into a clinic, use `copilot-mcp login --env prod --profile chccc` (replace `chccc`
-with the configured profile you need). The command switches to that clinic through Copilot and caches the
-clinic session under that profile.
-
-It opens Chrome on a dedicated profile (on WSL, Windows Chrome with the profile in `%LOCALAPPDATA%\copilot-mcp`;
-elsewhere `google-chrome`/`chromium` from `PATH` with the profile in `~/.cache/copilot-mcp/chrome-profile`;
-`COPILOT_MCP_CHROME` overrides the binary). Sign in to Entra, or let it reuse the profile's Entra session; the command
-reads the session off the web app, closes the browser and caches it where the server (and copilot-power-tools) read it.
-From then on an expired access token is renewed from the refresh token. On SSO clinics both tokens live only for the
-idle window (about 60 min on prod), so the session survives while something (this server or copilot-power-tools) calls
-the BE within that window, up to the session ceiling (12-24 h from `sessionStartedAt`); then run `login` again (a live
-Entra session in the profile makes that silent). `copilot.support.<env>` then needs only
-`be` and `email` (`fe` for pre_prod; optional `ssoSlug`, default `apex-staff` / `jefferson`); `password` is optional.
-Needs `copilot.sessionCache` on (the default).
+**macOS only.** The first read asks for the "Chrome Safe Storage" item in your Keychain; if you deny it, restart the
+server to be asked again. If macOS refuses reading Chrome's files, give Full Disk Access to the app that runs the server
+(for example your terminal) in System Settings > Privacy & Security, then restart it. When a tool reports
+`session missing or expired`, sign in to Copilot in Chrome and try again. `copilot-mcp login` no longer exists.
 
 ## Configuration
 
@@ -185,33 +176,18 @@ args. Two ways to provide it:
 2. **Split legacy files:** set `COPILOT_MCP_LOCAL_DIR` to a directory containing
    `order-copy-credentials.json` + `uipath-config.json`.
 
-Each `copilot.profiles.<name>` entry has a `prod`/`pre_prod` env pair, and each env is
-**either**:
+Each `copilot.profiles.<name>.<env>` entry is `{ "clinicUid": "...", "be"?: "..." }`: the clinic the support account
+switches into (look it up with `list_clinics`). `copilot.support.<env>` is `{ "be", "email", "fe" }`: the BE base URL,
+the support account's email (part of the session cache key) and the web app URL whose Chrome cookies hold the session
+(`fe` defaults to `https://copilot.apexmedical.ai` for prod and is required for pre_prod). Direct email/password
+profiles are gone: an entry without `clinicUid` fails when it is used. Keys left over from password login are ignored.
 
-- a **support-account pointer**, `{ "clinicUid": "..." }` — the credentials that actually log
-  in come from `copilot.support.<env>` (shared across every profile using this mode for that
-  env); use the `list_clinics` tool to look up each clinic's `clinicUid`, or
-- a **direct login**, `{ "be", "email", "password", "fe"? }` — the original per-account shape,
-  unchanged.
-
-`clinicUid` wins if a profile entry somehow carries both, which is how an account is migrated
-to the support-account model one env at a time without deleting its old credentials. Today
-prod ships as support-account (`copilot.support.prod` required) and pre-prod stays on direct
-login, but nothing hard-codes that split — it's whatever each profile's env entries say.
-
-**Support-account MFA.** When an env's support account has TOTP MFA on (pre-prod does), add the
-authenticator's base32 secret as `copilot.support.<env>.totpSecret` (optional; RFC 6238 defaults:
-SHA-1, 6 digits, 30 s). The server answers the login's `SUPPORT_MFA_REQUIRED` challenge with a
-code from it. It never auto-enrolls (an unenrolled account must enroll once in the web app) and
-never retries a rejected code, because wrong codes count toward lockout. Direct accounts are unaffected.
-
-Authenticated sessions (cookies + JWT) are cached in memory and, by default, on disk at
-`~/.cache/copilot-mcp/sessions.json` (mode `0600`; `$XDG_CACHE_HOME` is honored when set to an
-absolute path; `COPILOT_MCP_CACHE` overrides the path outright) so a server restart doesn't
-burn a login. Set `"copilot.sessionCache": false` to disable disk persistence (memory-only for
-the process lifetime; this also disables the job caches and token persistence, see Caching). This is what keeps the support account's 10-logins-per-15-minutes budget
-from being exhausted by routine restarts — never commit or echo that cache file, it holds live
-tokens.
+Switched clinic sessions are cached in memory and, by default, on disk at `~/.cache/copilot-mcp/sessions.json` (mode
+`0600`; `$XDG_CACHE_HOME` is honored when set to an absolute path; `COPILOT_MCP_CACHE` overrides the path outright);
+apex-auth-submit reads the same file. The Chrome session itself is never written. A cached entry is served after a
+restart only if it was switched from the current Chrome sign-in. Set `"copilot.sessionCache": false` to disable disk
+persistence (this also disables the job caches and token persistence, see Caching). Never commit or echo that cache
+file, it holds live tokens.
 
 The `uipath.queueUrl / addQueueItemPath / serverUrlByEnv` fields are only
 required by `build_queue_item`. Editing the config file while the server is running

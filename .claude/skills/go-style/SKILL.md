@@ -10,7 +10,7 @@ prompt and resource names, same input schemas, same JSON results. Code here is d
 comments, guards before work, one chokepoint per external system. Match it.
 
 Layers (import direction, never upward): `shared ← config ← {reference, memo} ← orchestrator ← {uipath, apex} ←
-backends ← sweep ← server`; `copilot` (+ `copilot/settings`) sits beside `orchestrator` (imports shared, config,
+backends ← sweep ← server`; `copilot` (+ `copilot/settings`) sits beside `orchestrator` (imports shared, chrome, config,
 memo); `queueitem` and `doctor` sit beside `backends` (`doctor` imports copilot, uipath and apex directly). `memo`
 imports `config`. `internal/server` is wiring only; domain logic lives below it. A cycle means move the smaller
 piece down. Cross-cutting helpers live in `internal/shared` — look there before writing one.

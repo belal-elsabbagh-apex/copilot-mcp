@@ -6,10 +6,10 @@
     "The server is launched through npx (`npx -y @belal-elsabbagh-apex/copilot-mcp`): a small Node launcher that execs the bundled native Go binary for the host platform, so no Node/Bun code runs in the server itself. The launcher passes its whole environment through, so COPILOT_MCP_CONFIG, COPILOT_MCP_CACHE, XDG_CACHE_HOME and the APEX_* variables set in the MCP host's `env` block reach the server."
   ],
   "steps": [
-    "1. Ask the user for the values marked <ASK-USER> below — credentials and tokens cannot be guessed and must never be invented.",
+    "1. Ask the user for the values marked <ASK-USER> below — credentials and tokens cannot be guessed and must never be invented. No Copilot password is configured: the user signs in to Copilot in their own Google Chrome (macOS only) and the server reads that session.",
     "2. Write the JSON file (template below) somewhere private and gitignored, e.g. ~/.config/copilot-mcp/config.json or copilot-mcp.config.json next to the server.",
     "3. If not using the default copilot-mcp.config.json location, set COPILOT_MCP_CONFIG to the file's absolute path in the MCP host's server config (the `env` block of this server's entry).",
-    "4. For any env using support accounts, call the list_clinics tool (env=prod|pre_prod) to get the clinicUid of each clinic and fill copilot.profiles.<name>.<env>.clinicUid; then call the doctor tool (profile=<one of copilot.profiles>) to verify auth + clinic scope + UiPath + Apex.",
+    "4. For each env in use, call the list_clinics tool (env=prod|pre_prod) to get the clinicUid of each clinic and fill copilot.profiles.<name>.<env>.clinicUid; then call the doctor tool (profile=<one of copilot.profiles>) to verify auth + clinic scope + UiPath + Apex.",
     "5. Apex is optional: add the `apex` block (or export APEX_API_URL / APEX_USER_NAME / APEX_PASSWORD) only if you need orchestrator=apex. With neither configured, every orchestrator=apex call fails with 'Apex is not configured' while UiPath and Copilot tools keep working."
   ],
   "template": {
@@ -18,8 +18,12 @@
         "prod": {
           "be": "https://prod-be-batch.ehrcopilotbe.com",
           "email": "<ASK-USER: prod support-account email>",
-          "password": "<ASK-USER: prod support-account password>",
           "fe": "https://copilot.apexmedical.ai"
+        },
+        "pre_prod": {
+          "be": "https://pre-prod-be-batch.ehrcopilotbe.com",
+          "email": "<ASK-USER: pre-prod support-account email>",
+          "fe": "https://pre-prod-copilot.apexmedicalai.com"
         }
       },
       "profiles": {
@@ -28,10 +32,7 @@
             "clinicUid": "<from the list_clinics tool>"
           },
           "pre_prod": {
-            "be": "https://pre-prod-be-batch.ehrcopilotbe.com",
-            "email": "<ASK-USER: pre-prod physician login email>",
-            "password": "<ASK-USER: pre-prod password>",
-            "fe": "https://pre-prod-copilot.apexmedicalai.com"
+            "clinicUid": "<from the list_clinics tool>"
           }
         }
       }
@@ -64,10 +65,9 @@
     }
   },
   "fields": {
-    "copilot.profiles": "Named credential sets ('profiles') — every Copilot tool takes a required `profile` arg that must match a key here. Each env of a profile is EITHER a clinicUid pointer (support-account auth: credentials come from copilot.support[env]) OR a full be/email/password login (the per-account shape). clinicUid wins if both are present, which is how one env is migrated without deleting the old credentials.",
-    "copilot.support": "Support-account credentials per env ({be, email, password, fe?}). Required only for envs whose profiles use clinicUid — today that is prod; pre-prod still uses per-account logins.",
-    "copilot.sessionCache": "Optional (default true): the single 'anything on disk' switch. true = persist authenticated Copilot sessions (sessions.json) so a restart doesn't spend a login against the support account's 10-logins-per-15-minutes budget, AND persist the Apex JWT / UiPath OAuth token (tokens/) and the terminal-job read caches (cache/<namespace>/: Apex artifact listings + parsed job.log, UiPath RobotLogs + terminal job detail) so a restart does not refetch settled jobs. All under the cache dir (see rules). false = nothing is written to disk, memory only.",
-    "copilot.prod / copilot.pre_prod": "Optional top-level fallback creds used only when a caller could pass no profile; profiles are the normal path.",
+    "copilot.profiles": "Named clinics ('profiles') — every Copilot tool takes a required `profile` arg that must match a key here. Each env of a profile is { clinicUid, be? }: the clinic the support account switches into (be overrides copilot.support[env].be). Direct email/password logins were removed; an entry without clinicUid fails when used.",
+    "copilot.support": "The support account per env ({be, email, fe}). be = batch BE base URL; email = the account (part of the session cache key); fe = the web app URL whose Chrome cookies hold the session (default https://copilot.apexmedical.ai for prod, required for pre_prod). No password: sign in to Copilot in Google Chrome. macOS only; the first read prompts for the 'Chrome Safe Storage' Keychain item, and the app running the server may need Full Disk Access.",
+    "copilot.sessionCache": "Optional (default true): the single 'anything on disk' switch. true = persist switched Copilot clinic sessions (sessions.json, never the Chrome session itself) so a restart reuses them, AND persist the Apex JWT / UiPath OAuth token (tokens/) and the terminal-job read caches (cache/<namespace>/: Apex artifact listings + parsed job.log, UiPath RobotLogs + terminal job detail) so a restart does not refetch settled jobs. All under the cache dir (see rules). false = nothing is written to disk, memory only.",
     "uipath.orchestratorUrl": "Tenant Orchestrator base — https://cloud.uipath.com/{org}/{tenant}/orchestrator_",
     "uipath.bearer": "Single global UiPath PAT/token; UiPath tools take env but no profile. Optional if uipath.oauth is set — still used as the runtime fallback if the OAuth token request fails, so it's fine (and recommended) to keep both configured.",
     "uipath.oauth": "Optional: OAuth client-credentials alternative to bearer. Tried first when present; requires clientId + clientSecret. At least one of bearer/oauth is required.",
@@ -85,7 +85,7 @@
   },
   "rules": [
     "NEVER invent credentials, tokens, or emails — every <ASK-USER> value must come from the user.",
-    "The config holds secrets: keep it out of version control and never echo passwords/bearer back in chat or logs.",
+    "The config holds secrets: keep it out of version control and never echo passwords/bearer/tokens back in chat or logs.",
     "Prod creds grant READ access paths only in practice here: this server's write tools are hard-wired to pre-prod / the dev clone and refuse prod at both the schema and domain layer.",
     "Apex credentials are the operator's own login: never reuse another person's, never echo them, and never point apex.apiUrl at a CloudFront host.",
     "Everything this server writes to disk lives under one cache dir: the directory of $COPILOT_MCP_CACHE if set (that variable names the sessions file; default <cache dir>/sessions.json), else $XDG_CACHE_HOME/copilot-mcp (only when absolute), else ~/.cache/copilot-mcp. Inside: sessions.json (live Copilot JWTs), tokens/ (Apex JWT, UiPath OAuth token), cache/<namespace>/ (job logs and outputs — PHI at rest). Directories are mode 0700, files 0600, file names are key hashes, and the Copilot account email is never stored. Never commit this directory, never echo its contents, and set copilot.sessionCache:false to stop all of it. The cache-consulting read tool build_faulted_job_issue takes `refresh:true` to bypass it when a cached terminal job looks stale."

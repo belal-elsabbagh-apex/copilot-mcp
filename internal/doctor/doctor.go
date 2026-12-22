@@ -1,5 +1,5 @@
 // Package doctor probes the MCP server's connections to its external APIs and reports what is
-// reachable. Read-only — it authenticates against the Copilot BE (prod + pre-prod),
+// reachable. Read-only — it reads the Chrome sign-in and switches into the profile's clinic (prod + pre-prod),
 // fingerprints the clinic scope that session actually has, and makes one cheap authenticated
 // UiPath Orchestrator call per env, and — when configured — Apex: which config source supplied
 // the account, that login works, and that each env's folder resolves to an id. Intended for
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/apex"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
@@ -86,7 +87,7 @@ func ApexProbes() ([]Probe, error) {
 	return probes, nil
 }
 
-// Run: per env, an auth probe, a clinic-scope fingerprint, and an Orchestrator round-trip —
+// Run: per env, a Chrome sign-in probe, an auth probe, a clinic-scope fingerprint, and an Orchestrator round-trip —
 // plus the Apex probes. All run concurrently and each is independent; one failure never aborts
 // the others, and config resolution happens inside the probes so one misconfigured env fails one
 // check instead of the whole report. Checks come back in a fixed order.
@@ -115,15 +116,21 @@ func Run(ctx context.Context, profile string, onProgress shared.StepProgress) (R
 	}
 	var probes []Probe
 	for _, env := range config.Envs {
+		probes = append(probes, probe(fmt.Sprintf("chrome %s session", env), beOf(env), func(ctx context.Context) (string, error) {
+			expires, err := copilot.ChromeSignIn(ctx, env)
+			if err != nil {
+				return "", err
+			}
+			return "signed in to Copilot in Chrome; expires " + expires.Local().Format(time.DateTime), nil
+		}))
+	}
+	for _, env := range config.Envs {
 		probes = append(probes, probe(fmt.Sprintf("copilot %s auth", env), beOf(env), func(ctx context.Context) (string, error) {
 			s, err := copilot.Connect(ctx, env, profile)
 			if err != nil {
 				return "", err
 			}
-			if s.Mode == config.ModeSupport {
-				return fmt.Sprintf("support-account login OK (switched to activeClinicId=%s)", clinicID(s)), nil
-			}
-			return "direct login OK", nil
+			return fmt.Sprintf("switched from the Chrome session (activeClinicId=%d)", s.ActiveClinicID), nil
 		}))
 	}
 	// The documented PHI-free clinic fingerprint (/orders/locations differs per clinic) — the
@@ -190,13 +197,6 @@ func Run(ctx context.Context, profile string, onProgress shared.StepProgress) (R
 	return Report{Account: account, OK: ok, Checks: checks}, nil
 }
 
-func clinicID(s copilot.Session) string {
-	if s.ActiveClinicID == nil {
-		return "undefined"
-	}
-	return fmt.Sprint(*s.ActiveClinicID)
-}
-
 func clinicScope(ctx context.Context, env config.Env, profile string) (string, error) {
 	s, err := copilot.Connect(ctx, env, profile)
 	if err != nil {
@@ -211,12 +211,9 @@ func clinicScope(ctx context.Context, env config.Env, profile string) (string, e
 	}
 	locations, _ := shared.Prop(r.Data, "locations").([]any)
 	n := len(locations)
-	support := s.Mode == config.ModeSupport
-	scope, empty := "", ""
-	if support {
-		scope = fmt.Sprintf(" (activeClinicId=%s)", clinicID(s))
-	}
-	if n == 0 && support {
+	scope := fmt.Sprintf(" (activeClinicId=%d)", s.ActiveClinicID)
+	empty := ""
+	if n == 0 {
 		empty = " — 0 locations; a clinic-less token also returns 0, but activeClinicId is set, so this clinic really has none"
 	}
 	return fmt.Sprintf("%d locations visible%s%s", n, scope, empty), nil

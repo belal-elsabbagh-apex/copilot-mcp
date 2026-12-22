@@ -135,36 +135,29 @@ func (c *checker) envStrings(path []string, m map[string]any, key string, min1 b
 	}
 }
 
-func (c *checker) creds(path []string, m map[string]any, key string, required, needPassword bool) {
-	o, ok := c.obj(path, m, key, required)
+func (c *checker) support(path []string, m map[string]any, key string) {
+	o, ok := c.obj(path, m, key, false)
 	if !ok {
 		return
 	}
 	p := sub(path, key)
 	c.str(p, o, "be", strRule{required: true, min1: true, minMsg: "be (batch BE base URL) is required"})
 	c.str(p, o, "email", strRule{required: true, min1: true, minMsg: "email is required"})
-	c.str(p, o, "password", strRule{required: needPassword, min1: true, minMsg: "password is required"})
 	c.str(p, o, "fe", strRule{})
 }
 
-// profileEnv: EITHER clinicUid OR be+email+password.
+// profileEnv: clinicUid (+ optional be). Keys left over from password login are ignored; ResolveAuth rejects an entry without clinicUid.
 func (c *checker) profileEnv(path []string, m map[string]any, key string) {
 	o, ok := c.obj(path, m, key, false)
 	if !ok {
 		return
 	}
-	p, before := sub(path, key), len(c.issues)
+	p := sub(path, key)
 	clinic, _ := c.str(p, o, "clinicUid", strRule{})
 	if _, present := o["clinicUid"]; present && clinic != "" && !uuidRE.MatchString(clinic) {
 		c.add(sub(p, "clinicUid"), "clinicUid must be the clinic UUID from list_clinics")
 	}
-	be, _ := c.str(p, o, "be", strRule{min1: true})
-	email, _ := c.str(p, o, "email", strRule{min1: true})
-	password, _ := c.str(p, o, "password", strRule{min1: true})
-	c.str(p, o, "fe", strRule{})
-	if len(c.issues) == before && clinic == "" && (be == "" || email == "" || password == "") {
-		c.add(p, "needs either clinicUid (support-account auth) or be+email+password (direct login)")
-	}
+	c.str(p, o, "be", strRule{min1: true})
 }
 
 func (c *checker) copilot(root map[string]any) {
@@ -175,16 +168,9 @@ func (c *checker) copilot(root map[string]any) {
 	p := []string{"copilot"}
 	if sup, ok := c.obj(p, o, "support", false); ok {
 		for _, env := range Envs {
-			// SSO-only supporters have no password, so it is optional here.
-			c.creds(sub(p, "support"), sup, string(env), false, false)
-			if envObj, ok := sup[string(env)].(map[string]any); ok { // shape already reported by creds
-				c.str(sub(sub(p, "support"), string(env)), envObj, "totpSecret", strRule{min1: true})
-				c.str(sub(sub(p, "support"), string(env)), envObj, "ssoSlug", strRule{min1: true})
-			}
+			c.support(sub(p, "support"), sup, string(env))
 		}
 	}
-	c.creds(p, o, "prod", false, true)
-	c.creds(p, o, "pre_prod", false, true)
 	if profiles, ok := c.obj(p, o, "profiles", false); ok {
 		for _, name := range slices.Sorted(maps.Keys(profiles)) {
 			prof, ok := c.obj(sub(p, "profiles"), profiles, name, false)

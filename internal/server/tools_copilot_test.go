@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,11 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/copilot"
 )
 
-// fakeBE is a scripted Copilot BE: login always succeeds, everything else goes to handle.
+// fakeBE is a scripted Copilot BE: switch-clinic always succeeds, everything else goes to handle.
 type fakeBE struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -34,7 +34,7 @@ func (b *fakeBE) requests(path string) int {
 	return n
 }
 
-// useFakeBE points both envs of profile "ossm" (direct login) at one scripted BE.
+// useFakeBE points both envs of profile "ossm" at one scripted BE and fakes the Chrome sign-in.
 func useFakeBE(t *testing.T, handle func(w http.ResponseWriter, r *http.Request, body map[string]any)) *fakeBE {
 	t.Helper()
 	b := &fakeBE{handle: handle}
@@ -44,24 +44,29 @@ func useFakeBE(t *testing.T, handle func(w http.ResponseWriter, r *http.Request,
 		b.mu.Lock()
 		b.paths = append(b.paths, r.URL.RequestURI())
 		b.mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "physician/login") {
+		if strings.HasSuffix(r.URL.Path, "support/switch-clinic") {
 			// JWT-ish token with a far-future expiry claim (ms) so the session cache keeps it.
-			fmt.Fprint(w, `{"token":"h.eyJ0aW1lc3RhbXAiOjQxMDI0NDQ4MDAwMDB9.s"}`)
+			fmt.Fprint(w, `{"token":"h.eyJ0aW1lc3RhbXAiOjQxMDI0NDQ4MDAwMDAsImFjdGl2ZUNsaW5pY0lkIjoyNX0.s"}`)
 			return
 		}
 		b.handle(w, r, body)
 	}))
 	t.Cleanup(b.Close)
-	creds := map[string]any{"be": b.URL, "email": "u@example.com", "password": "pw"}
+	uid := "b58a95cf-e53d-4eae-bf86-9a57ad624022"
 	useConfig(t, map[string]any{
 		"copilot": map[string]any{
 			"sessionCache": false,
-			"profiles":     map[string]any{"ossm": map[string]any{"prod": creds, "pre_prod": creds}},
+			"support": map[string]any{
+				"prod":     map[string]any{"be": b.URL, "email": "u@example.com"},
+				"pre_prod": map[string]any{"be": b.URL, "email": "u@example.com", "fe": "https://pre-prod-web.example.com"},
+			},
+			"profiles": map[string]any{"ossm": map[string]any{"prod": map[string]any{"clinicUid": uid}, "pre_prod": map[string]any{"clinicUid": uid}}},
 		},
 		"uipath": map[string]any{"orchestratorUrl": "https://cloud.uipath.com/org/tenant/orchestrator_", "bearer": "test-bearer"},
 	})
 	copilot.ResetSessionCacheForTest()
 	t.Cleanup(copilot.ResetSessionCacheForTest)
+	t.Cleanup(copilot.SetTokenSourceForTest(func(context.Context, []string) (string, error) { return "chrome-token", nil }))
 	return b
 }
 
@@ -174,7 +179,7 @@ func TestDeletePreprodOrderDeletesSequentiallyReportsEachAndLogsAnAuditEntry(t *
 	}
 }
 
-func TestGetLoginTokenReturnsNullClinicFieldsInDirectMode(t *testing.T) {
+func TestGetLoginTokenReturnsTheSwitchedClinicSession(t *testing.T) {
 	useFakeBE(t, func(http.ResponseWriter, *http.Request, map[string]any) {})
 	cs, _ := connect(t, New("test"))
 	res := callTool(t, cs, "get_login_token", map[string]any{"env": "prod", "profile": "ossm"})
@@ -182,10 +187,7 @@ func TestGetLoginTokenReturnsNullClinicFieldsInDirectMode(t *testing.T) {
 	if err := json.Unmarshal([]byte(resultText(t, res)), &out); err != nil || res.IsError {
 		t.Fatalf("result = %q (isError=%v): %v", resultText(t, res), res.IsError, err)
 	}
-	if v, ok := out["clinicUid"]; !ok || v != nil {
-		t.Errorf("clinicUid = %v (present=%v), want an explicit null", v, ok)
-	}
-	if out["mode"] != string(config.ModeDirect) || out["env"] != "prod" || out["token"] == "" {
+	if out["mode"] != "support" || out["env"] != "prod" || out["clinicUid"] != "b58a95cf-e53d-4eae-bf86-9a57ad624022" || out["activeClinicId"] != float64(25) || out["token"] == "" || out["token"] == "chrome-token" {
 		t.Errorf("result = %v", out)
 	}
 }

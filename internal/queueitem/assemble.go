@@ -37,7 +37,6 @@ type AssembleInput struct {
 	AutomationID string // already resolved: explicit > account table; "" = unknown
 	Token        string
 	PhysicianID  any // string | float64 | nil (JWT id claim)
-	SupportMode  bool
 	ProviderMail string
 }
 
@@ -72,16 +71,14 @@ func Assemble(in AssembleInput) QueueItemContent {
 		notes = append(notes, "DescriptionOfService uses the order's full CPT descriptions (the BE's short-form descriptions are not in the order JSON).")
 	}
 	if in.Token == "" {
-		notes = append(notes, "WARNING: login returned no token — SpecificContent.token is empty; the bot's BE callbacks will fail.")
+		notes = append(notes, "WARNING: the session has no token — SpecificContent.token is empty; the bot's BE callbacks will fail.")
 	}
 	if in.AutomationID == "" {
 		notes = append(notes, fmt.Sprintf("WARNING: no automationId was supplied and none is known for account '%s' "+
 			"— SpecificContent.automationId is a placeholder random UUID, not the account's real "+
 			"automation id. Pass the correct value via the automationId argument before submitting.", cmp.Or(in.Profile, "(none)")))
 	}
-	if in.SupportMode {
-		notes = append(notes, fmt.Sprintf("physicianId %s is the support account's user id — under support-account auth the JWT 'id' claim is the support user in both pre- and post-switch tokens; callbackContext carries it as-is.", physicianIDText(in.PhysicianID)))
-	}
+	notes = append(notes, fmt.Sprintf("physicianId %s is the support account's user id — under support-account auth the JWT 'id' claim is the support user in both pre- and post-switch tokens; callbackContext carries it as-is.", physicianIDText(in.PhysicianID)))
 
 	strs := func(f func(c any) any) []any {
 		out := make([]any, 0, len(cpts))

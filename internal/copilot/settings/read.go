@@ -17,7 +17,7 @@ import (
 // account is the output label for a profile ("" = none).
 func account(profile string) string { return cmp.Or(profile, "(default)") }
 
-// connectPair logs into prod and pre-prod for the profile concurrently.
+// connectPair connects to prod and pre-prod for the profile concurrently.
 func connectPair(ctx context.Context, profile string) (prod, pre copilot.Client, err error) {
 	var p, q copilot.Session
 	g, gctx := errgroup.WithContext(ctx)
@@ -73,10 +73,10 @@ func diffSection(sec *SettingsSection, prodData, preData any) SectionResult {
 	return r
 }
 
-// DiffSettings logs into both envs for the account, fetches every selected settings section, and
+// DiffSettings connects to both envs for the account, fetches every selected settings section, and
 // returns the normalized prod<->pre-prod diff.
 func DiffSettings(ctx context.Context, opts DiffSettingsOpts) (DiffSettingsResult, error) {
-	// Select first so an unknown tag/section fails fast (no needless login).
+	// Select first so an unknown tag/section fails fast (no needless connect).
 	chosen, err := selectSections(opts.Sections, opts.Tags, opts.EMR)
 	if err != nil {
 		return DiffSettingsResult{}, err
@@ -133,7 +133,7 @@ func diffSettings(ctx context.Context, prodClient, preClient copilot.Client, cho
 // DiffSettings. Read-only. With Normalized, stripped like DiffSettings (same noise-stripping);
 // otherwise the raw payload with real UIDs/timestamps visible.
 func GetSettings(ctx context.Context, opts GetSettingsOpts) (GetSettingsResult, error) {
-	// Select first so an unknown tag/section fails fast (no needless login).
+	// Select first so an unknown tag/section fails fast (no needless connect).
 	chosen, err := selectSections(opts.Sections, opts.Tags, opts.EMR)
 	if err != nil {
 		return GetSettingsResult{}, err

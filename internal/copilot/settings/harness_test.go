@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 )
 
 // testBE is one tenant's BE behind a real HTTP server, so the exported operations run through the
-// real client, login and config.
+// real client, session and config.
 type testBE struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -38,8 +39,8 @@ func newBE(t *testing.T, routes map[string]any) *testBE {
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if strings.HasSuffix(r.URL.Path, "physician/login") {
-			claims, _ := json.Marshal(map[string]any{"id": 1, "timestamp": time.Now().Add(time.Hour).UnixMilli()})
+		if strings.HasSuffix(r.URL.Path, "support/switch-clinic") {
+			claims, _ := json.Marshal(map[string]any{"id": 1, "activeClinicId": 1, "timestamp": time.Now().Add(time.Hour).UnixMilli()})
 			fmt.Fprintf(w, `{"token":"h.%s.s"}`, base64.StdEncoding.EncodeToString(claims))
 			return
 		}
@@ -71,16 +72,18 @@ func (b *testBE) writes() []recorded {
 	return out
 }
 
-// useBEs points the config at the two tenants as profile "ossm" (direct login, no disk cache).
+// useBEs points the config at the two tenants as profile "ossm" (no disk cache) and fakes the Chrome sign-in.
 func useBEs(t *testing.T, prod, pre *testBE) {
 	t.Helper()
-	creds := func(b *testBE, email string) map[string]any {
-		return map[string]any{"be": b.URL, "email": email, "password": "pw"}
-	}
+	uid := "b58a95cf-e53d-4eae-bf86-9a57ad624022"
 	cfg, _ := json.Marshal(map[string]any{
 		"copilot": map[string]any{
 			"sessionCache": false,
-			"profiles":     map[string]any{"ossm": map[string]any{"prod": creds(prod, "p@example.com"), "pre_prod": creds(pre, "q@example.com")}},
+			"support": map[string]any{
+				"prod":     map[string]any{"be": prod.URL, "email": "s@example.com"},
+				"pre_prod": map[string]any{"be": pre.URL, "email": "s@example.com", "fe": "https://pre-prod-web.example.com"},
+			},
+			"profiles": map[string]any{"ossm": map[string]any{"prod": map[string]any{"clinicUid": uid}, "pre_prod": map[string]any{"clinicUid": uid}}},
 		},
 		"uipath": map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "x"},
 	})
@@ -92,5 +95,6 @@ func useBEs(t *testing.T, prod, pre *testBE) {
 	t.Setenv("COPILOT_MCP_CACHE", filepath.Join(t.TempDir(), "sessions.json"))
 	config.ResetForTest()
 	copilot.ResetSessionCacheForTest()
-	t.Cleanup(func() { config.ResetForTest(); copilot.ResetSessionCacheForTest() })
+	restore := copilot.SetTokenSourceForTest(func(context.Context, []string) (string, error) { return "chrome-token", nil })
+	t.Cleanup(func() { restore(); config.ResetForTest(); copilot.ResetSessionCacheForTest() })
 }

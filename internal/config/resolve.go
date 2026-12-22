@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/shared"
 )
 
 // DefaultApexFolders are the Apex folder names used when the file names none.
@@ -137,25 +139,20 @@ func Feedback() (FeedbackConfig, error) {
 	return out, nil
 }
 
-// ResolveSupport returns the support account for one env. Absent = this env has not adopted
-// support accounts.
-func ResolveSupport(env Env) (EnvCreds, error) {
+// ResolveSupport returns the support account for one env.
+func ResolveSupport(env Env) (SupportAccount, error) {
 	cfg, err := Load()
 	if err != nil {
-		return EnvCreds{}, err
+		return SupportAccount{}, err
 	}
 	support, ok := cfg.Copilot.Support[env]
 	if !ok {
-		return EnvCreds{}, fmt.Errorf("copilot.support.%s is required in the config for support-account (clinicUid) auth — add {be, email}, plus password for password login (SSO-only supporters sign in with `copilot-mcp login`)", env)
+		return SupportAccount{}, shared.Expectedf("copilot.support.%s is required in the config — add {be, email} (plus fe, the web app URL, for pre_prod)", env)
 	}
 	return support, nil
 }
 
-// ResolveAuth says how to authenticate one profile in one env ("" = no profile). A clinicUid
-// on the env entry selects support-account auth (credentials from copilot.support[env]);
-// otherwise the entry's own be/email/password are used, exactly as before support accounts
-// existed. A profile carrying both wins with clinicUid — that is how an account is migrated
-// env by env without deleting its old credentials.
+// ResolveAuth says which clinic one profile is in one env. Every profile is a clinicUid pointer: the session is switched from the one signed in to Google Chrome with copilot.support[env].
 func ResolveAuth(profile string, env Env) (EnvAuth, error) {
 	cfg, err := Load()
 	if err != nil {
@@ -163,14 +160,7 @@ func ResolveAuth(profile string, env Env) (EnvAuth, error) {
 	}
 	cp := cfg.Copilot
 	if profile == "" {
-		if cp.Prod == nil || cp.PreProd == nil {
-			return EnvAuth{}, fmt.Errorf("copilot.prod and copilot.pre_prod are required when no profile is given")
-		}
-		t := cp.Prod
-		if env == PreProd {
-			t = cp.PreProd
-		}
-		return EnvAuth{Mode: ModeDirect, BE: t.BE, Email: t.Email, Password: t.Password}, nil
+		return EnvAuth{}, shared.Expectedf("a profile is required: every Copilot session is switched into a profile's clinic (copilot.profiles.<name>.%s.clinicUid)", env)
 	}
 	entry, ok := cp.Profiles[profile]
 	if !ok {
@@ -182,10 +172,10 @@ func ResolveAuth(profile string, env Env) (EnvAuth, error) {
 	}
 	e, ok := entry[env]
 	if !ok {
-		return EnvAuth{}, fmt.Errorf("profile '%s' has no %s auth — add clinicUid (support account) or be/email/password (direct login)", profile, env)
+		return EnvAuth{}, fmt.Errorf("profile '%s' has no %s auth — add clinicUid (see list_clinics)", profile, env)
 	}
 	if e.ClinicUID == "" {
-		return EnvAuth{Mode: ModeDirect, BE: e.BE, Email: e.Email, Password: e.Password}, nil
+		return EnvAuth{}, shared.Expectedf("profile '%s' has no %s clinicUid — direct email/password login was removed: add copilot.profiles.%s.%s.clinicUid (see list_clinics)", profile, env, profile, env)
 	}
 	support, err := ResolveSupport(env)
 	if err != nil {
@@ -195,7 +185,7 @@ func ResolveAuth(profile string, env Env) (EnvAuth, error) {
 	if be == "" {
 		be = support.BE
 	}
-	return EnvAuth{Mode: ModeSupport, BE: be, Email: support.Email, Password: support.Password, ClinicUID: e.ClinicUID, TOTPSecret: support.TOTPSecret}, nil
+	return EnvAuth{BE: be, Email: support.Email, FE: support.FE, ClinicUID: e.ClinicUID}, nil
 }
 
 // SessionCacheEnabled reports whether sessions persist to disk (default true).

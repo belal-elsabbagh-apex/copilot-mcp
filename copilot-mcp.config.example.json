@@ -1,15 +1,16 @@
 {
-  "_note": "Copy to copilot-mcp.config.json (gitignored) and point COPILOT_MCP_CONFIG at it. copilot.profiles is the normal path (every Copilot tool takes a required profile arg). Prod now uses support-account auth for every shipped profile below: each prod entry is just { clinicUid } and the credentials come from copilot.support.prod; get the clinicUid from the list_clinics tool. Pre_prod stays on the existing direct per-account login shape. clinicUid wins if both are present. copilot.support is required for prod, and direct prod credentials are no longer shown in this example. The optional apex block configures the Apex orchestrator: apiUrl/username/password may instead come from the APEX_API_URL / APEX_USER_NAME / APEX_PASSWORD environment variables (the file wins per field, so delete any field you want the environment to supply); omit the whole block to leave Apex unused.",
+  "_note": "Copy to copilot-mcp.config.json (gitignored) and point COPILOT_MCP_CONFIG at it. copilot.profiles is the normal path (every Copilot tool takes a required profile arg). Every profile env is just { clinicUid } (from the list_clinics tool). No password is configured: sign in to Copilot in your own Google Chrome (macOS) and the server reads that session. copilot.support.<env> names the support account (be, email) and the web app URL (fe) whose cookies hold it. The optional apex block configures the Apex orchestrator: apiUrl/username/password may instead come from the APEX_API_URL / APEX_USER_NAME / APEX_PASSWORD environment variables (the file wins per field, so delete any field you want the environment to supply); omit the whole block to leave Apex unused.",
   "copilot": {
     "sessionCache": true,
     "support": {
-      "prod": { "be": "https://prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://copilot.apexmedical.ai", "ssoSlug": "apex-staff" }
+      "prod": { "be": "https://prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://copilot.apexmedical.ai" },
+      "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://pre-prod-copilot.apexmedicalai.com" }
     },
     "profiles": {
-      "ossm": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "...", "password": "...", "fe": "https://pre-prod-copilot.apexmedicalai.com" } },
-      "sclc": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "...", "password": "...", "fe": "https://pre-prod-copilot.apexmedicalai.com" } },
-      "kafri": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "...", "password": "...", "fe": "https://pre-prod-copilot.apexmedicalai.com" } },
-      "gateway": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "...", "password": "...", "fe": "https://pre-prod-copilot.apexmedicalai.com" } }
+      "ossm": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" } },
+      "sclc": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" } },
+      "kafri": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" } },
+      "gateway": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" } }
     }
   },
   "uipath": {

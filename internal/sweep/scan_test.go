@@ -1,6 +1,7 @@
 package sweep
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/copilot"
 )
 
-// fakeBE serves login plus /orders/filter pages from pages (page i -> pages[i], empty beyond).
+// fakeBE serves support/switch-clinic plus /orders/filter pages from pages (page i -> pages[i], empty beyond).
 type fakeBE struct {
 	mu        sync.Mutex
 	requested []int
@@ -29,7 +30,8 @@ func useFakeBE(t *testing.T, pages [][]map[string]any) *fakeBE {
 	be := &fakeBE{failPage: -1}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/orders/filter" {
-			claims, _ := json.Marshal(map[string]any{"id": 1, "timestamp": time.Now().Add(time.Hour).UnixMilli()})
+			// support/switch-clinic: token whose claims carry activeClinicId.
+			claims, _ := json.Marshal(map[string]any{"id": 1, "activeClinicId": 25, "timestamp": time.Now().Add(100 * time.Hour).UnixMilli()})
 			fmt.Fprintf(w, `{"token":"h.%s.s"}`, b64(claims))
 			return
 		}
@@ -51,10 +53,13 @@ func useFakeBE(t *testing.T, pages [][]map[string]any) *fakeBE {
 	}))
 	t.Cleanup(srv.Close)
 
-	creds := map[string]any{"be": srv.URL, "email": "e@example.com", "password": "pw"}
 	cfg, _ := json.Marshal(map[string]any{
-		"copilot": map[string]any{"sessionCache": false, "prod": creds, "pre_prod": creds},
-		"uipath":  map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "x"},
+		"copilot": map[string]any{
+			"sessionCache": false,
+			"support":      map[string]any{"prod": map[string]any{"be": srv.URL, "email": "e@example.com"}},
+			"profiles":     map[string]any{"ossm": map[string]any{"prod": map[string]any{"clinicUid": "b58a95cf-e53d-4eae-bf86-9a57ad624022"}}},
+		},
+		"uipath": map[string]any{"orchestratorUrl": "https://cloud.uipath.com/o/t/orchestrator_", "bearer": "x"},
 	})
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, cfg, 0o600); err != nil {
@@ -63,7 +68,8 @@ func useFakeBE(t *testing.T, pages [][]map[string]any) *fakeBE {
 	t.Setenv("COPILOT_MCP_CONFIG", path)
 	config.ResetForTest()
 	copilot.ResetSessionCacheForTest()
-	t.Cleanup(func() { config.ResetForTest(); copilot.ResetSessionCacheForTest() })
+	restore := copilot.SetTokenSourceForTest(func(context.Context, []string) (string, error) { return "chrome-token", nil })
+	t.Cleanup(func() { config.ResetForTest(); copilot.ResetSessionCacheForTest(); restore() })
 	return be
 }
 
@@ -83,7 +89,7 @@ func order(uid, status string, extra map[string]any) map[string]any {
 
 func TestFindStuckOrdersFlagsOnlyConfiguredStatusesCaseInsensitively(t *testing.T) {
 	useFakeBE(t, [][]map[string]any{{order("a", "inProgress", nil), order("b", "completed", nil), order("c", "PENDING", nil)}})
-	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod})
+	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, Profile: "ossm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +110,7 @@ func TestFindStuckOrdersOlderThanHoursNeedsAParsableAgeAtLeastThatOld(t *testing
 		order("fresh", "pending", map[string]any{"orderDate": "2026-08-20T11:00:00Z"}),
 		order("undated", "pending", nil),
 	}})
-	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, OlderThanHours: 24})
+	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, Profile: "ossm", OlderThanHours: 24})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +122,7 @@ func TestFindStuckOrdersOlderThanHoursNeedsAParsableAgeAtLeastThatOld(t *testing
 func TestFindStuckOrdersStopsAtTheFirstEmptyPageAndDiscardsLaterOnes(t *testing.T) {
 	be := useFakeBE(t, [][]map[string]any{{order("a", "pending", nil)}, {order("b", "pending", nil)}})
 	var steps []string
-	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, ScanPages: 20, OnProgress: func(done, total int, label string) {
+	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, Profile: "ossm", ScanPages: 20, OnProgress: func(done, total int, label string) {
 		steps = append(steps, fmt.Sprintf("%d/%d %s", done, total, label))
 	}})
 	if err != nil {
@@ -137,14 +143,14 @@ func TestFindStuckOrdersStopsAtTheFirstEmptyPageAndDiscardsLaterOnes(t *testing.
 func TestFindStuckOrdersSurfacesAPageErrorWhenItsTurnComes(t *testing.T) {
 	be := useFakeBE(t, [][]map[string]any{{order("a", "pending", nil)}, {order("b", "pending", nil)}})
 	be.failPage = 1
-	if _, err := FindStuckOrders(t.Context(), Args{Env: config.Prod}); err == nil {
+	if _, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, Profile: "ossm"}); err == nil {
 		t.Error("err = nil, want the page-1 failure")
 	}
 }
 
 func TestFindStuckOrdersResultMarshalsEmptyStuckAsArrayAndOmitsAbsentFields(t *testing.T) {
 	useFakeBE(t, [][]map[string]any{{map[string]any{"orderUid": "a", "status": "pending"}}})
-	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod})
+	res, err := FindStuckOrders(t.Context(), Args{Env: config.Prod, Profile: "ossm"})
 	if err != nil {
 		t.Fatal(err)
 	}

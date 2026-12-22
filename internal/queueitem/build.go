@@ -1,5 +1,5 @@
 // Package queueitem is the canonical Copilot-order -> queue-item content builder, shared by
-// every orchestrator backend. Fetches the order and logs in to capture the BE callback JWT +
+// every orchestrator backend. Fetches the order and connects to capture the BE callback JWT +
 // physicianId, then maps the order onto SpecificContent in NATIVE types and WITHOUT
 // serverURL/queueUrl — each backend's serializer fills those from its own config. BUILD ONLY —
 // never POSTs.
@@ -27,18 +27,14 @@ func Build(ctx context.Context, orderUID string, opts Opts) (BuiltQueueItem, err
 	if err != nil {
 		return BuiltQueueItem{}, err
 	}
-	support := session.Mode == config.ModeSupport
-	providerMail := session.Email
-
 	// The owner-email lookup and the order read are independent once connected.
+	var providerMail string
 	var order copilot.BeOrder
 	g, gctx := errgroup.WithContext(ctx)
-	if support {
-		g.Go(func() (err error) {
-			providerMail, err = copilot.ClinicOwnerEmail(gctx, opts.Env, session.ClinicUID)
-			return err
-		})
-	}
+	g.Go(func() (err error) {
+		providerMail, err = copilot.ClinicOwnerEmail(gctx, opts.Env, session.ClinicUID)
+		return err
+	})
 	g.Go(func() (err error) {
 		order, err = copilot.FetchOrder(gctx, session.Client, orderUID)
 		return err
@@ -51,7 +47,7 @@ func Build(ctx context.Context, orderUID string, opts Opts) (BuiltQueueItem, err
 		Order: order, OrderUID: orderUID, Profile: opts.Profile, Env: opts.Env,
 		AutomationID: ResolveAutomationID(opts.AutomationID, opts.Profile),
 		Token:        session.Token, PhysicianID: DecodeJwtID(session.Token),
-		SupportMode: support, ProviderMail: providerMail,
+		ProviderMail: providerMail,
 	})
 	return BuiltQueueItem{QueueItemContent: built, BeBase: session.Client.Base()}, nil
 }

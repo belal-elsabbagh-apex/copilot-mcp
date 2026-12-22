@@ -34,7 +34,6 @@ type Response struct {
 	Status int
 	Data   any
 	Text   string
-	Header http.Header
 }
 
 // FilePart is one multipart/form-data file field.
@@ -47,8 +46,6 @@ type FilePart struct {
 type ReqBody struct {
 	JSON any
 	Form *FilePart
-	// Header is extra request headers (the MFA verify's Bearer token); nil = none.
-	Header map[string]string
 }
 
 // Client is a BE HTTP client for one tenant. It is an interface because the write engines and the
@@ -60,6 +57,8 @@ type Client interface {
 	Env() config.Env
 	// Req performs one request. A non-2xx status is NOT an error — callers read Response.Status.
 	Req(ctx context.Context, method, path string, body ReqBody) (Response, error)
+	// Reauth replaces a session token the BE rejected, for one retry of the rejected request.
+	Reauth(ctx context.Context) error
 }
 
 // AssertPreProdClient is the fail-closed guard for the BE write engines (mint, order delete,
@@ -76,8 +75,7 @@ func AssertPreProdClient(c Client, what string) error {
 	return fmt.Errorf("%s writes are pre_prod-only — refusing client tagged '%s' (%s)", what, tag, c.Base())
 }
 
-// httpClient is a minimal cookie-jar client (mirrors the BE's set-cookie session flow). It is safe
-// for concurrent use.
+// httpClient is a minimal cookie-jar transport (mirrors the BE's set-cookie session flow). It is safe for concurrent use; sessionClient wraps it into a Client.
 type httpClient struct {
 	base string
 	env  config.Env
@@ -85,10 +83,7 @@ type httpClient struct {
 	jar  map[string]string
 }
 
-// newHTTPClient returns an unauthenticated client for base. Pass env to tag it with its tenant —
-// required for clients handed to a write engine (see AssertPreProdClient). It seeds the cookie jar
-// from cookies (copied); session.go snapshots it back out
-// after a request populates it.
+// newHTTPClient returns a transport for base, tagged env, with a jar seeded from cookies (copied).
 func newHTTPClient(base string, env config.Env, cookies map[string]string) *httpClient {
 	return &httpClient{base: base, env: env, jar: maps.Clone(cookies)}
 }
@@ -102,6 +97,18 @@ func (c *httpClient) cookies() map[string]string {
 		return map[string]string{}
 	}
 	return maps.Clone(c.jar)
+}
+
+func (c *httpClient) token() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jar["token"]
+}
+
+func (c *httpClient) setCookies(cookies map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.jar = maps.Clone(cookies)
 }
 
 func (c *httpClient) cookieHeader() string {
@@ -123,10 +130,15 @@ func (c *httpClient) storeCookies(h http.Header) {
 		if i <= 0 {
 			continue
 		}
+		// The refresh token is never used, so never held.
+		name := strings.TrimSpace(pair[:i])
+		if name == "refreshToken" {
+			continue
+		}
 		if c.jar == nil {
 			c.jar = map[string]string{}
 		}
-		c.jar[strings.TrimSpace(pair[:i])] = strings.TrimSpace(pair[i+1:])
+		c.jar[name] = strings.TrimSpace(pair[i+1:])
 	}
 }
 
@@ -154,9 +166,6 @@ func (c *httpClient) Req(ctx context.Context, method, path string, body ReqBody)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	for k, v := range body.Header {
-		req.Header.Set(k, v)
-	}
 	if h := c.cookieHeader(); h != "" {
 		req.Header.Set("Cookie", h)
 	}
@@ -171,7 +180,7 @@ func (c *httpClient) Req(ctx context.Context, method, path string, body ReqBody)
 		return Response{}, err
 	}
 	text := string(raw)
-	return Response{Status: res.StatusCode, Data: shared.SafeJSONParse(text), Text: text, Header: res.Header}, nil
+	return Response{Status: res.StatusCode, Data: shared.SafeJSONParse(text), Text: text}, nil
 }
 
 func encodeForm(f *FilePart) ([]byte, string, error) {
@@ -193,15 +202,14 @@ func encodeForm(f *FilePart) ([]byte, string, error) {
 	return buf.Bytes(), w.FormDataContentType(), nil
 }
 
-// ReqWithRefresh retries once on a 403 missing_token (session-cookie race) — the same race recurs
-// at every write call site (MintPreprodOrder's PUTs and note upload, SubmitOrder), so they all
-// share this instead of hand-copying the check-refresh-retry sequence.
-func ReqWithRefresh(ctx context.Context, c Client, method, path string, body ReqBody) (Response, error) {
+// ReqWithReauth re-reads the Chrome session and retries once when the BE rejects the session (401, or the 403 missing_token session-cookie race). Neither means the request ran, so replaying a write cannot double-post. Every write call site that retries shares this.
+func ReqWithReauth(ctx context.Context, c Client, method, path string, body ReqBody) (Response, error) {
 	r, err := c.Req(ctx, method, path, body)
-	if err != nil || r.Status != http.StatusForbidden || !strings.Contains(r.Text, "missing_token") {
+	rejected := r.Status == http.StatusUnauthorized || (r.Status == http.StatusForbidden && strings.Contains(r.Text, "missing_token"))
+	if err != nil || !rejected {
 		return r, err
 	}
-	if _, err := c.Req(ctx, "GET", "/api/v1/physician/refresh", ReqBody{}); err != nil {
+	if err := c.Reauth(ctx); err != nil {
 		return Response{}, err
 	}
 	return c.Req(ctx, method, path, body)
