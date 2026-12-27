@@ -13,8 +13,8 @@ import (
 	"context"
 	"net/url"
 	"regexp"
-	"strings"
 
+	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/config"
 	"github.com/belal-elsabbagh-apex/copilot-mcp/internal/shared"
 )
 
@@ -43,30 +43,30 @@ func CDNFromOrder(order BeOrder) *CDNContext {
 	return nil
 }
 
-// CDNOriginFromBase derives the CloudFront origin (https://cdn.<env>.ehrcopilotbe.com) from the BE
-// base url (https://be.<env>.ehrcopilotbe.com): the CDN mirrors the BE host with the leading `be.`
-// label swapped for `cdn.`. "" if base isn't a `be.` host.
-func CDNOriginFromBase(base string) string {
-	u, err := url.Parse(base)
-	if err != nil {
-		return ""
+// cdnOrigin is the CloudFront origin documents live under in env; "" for an untagged client. It is
+// keyed by env and not derived from the BE host: the private BE hosts share no name with the CDN.
+func cdnOrigin(env config.Env) string {
+	switch env {
+	case config.Prod:
+		return "https://cdn.prod.ehrcopilotbe.com"
+	case config.PreProd:
+		return "https://cdn.pre-prod.ehrcopilotbe.com"
 	}
-	rest, ok := strings.CutPrefix(u.Hostname(), "be.")
-	if !ok {
-		return ""
-	}
-	return u.Scheme + "://cdn." + rest
+	return ""
 }
 
-// ResolveCDN resolves the CDN origin + account for an order. Prefer the DETERMINISTIC pairing —
-// the env's CDN host (from the client base) + the account (the config profile) — so links resolve
-// even for failed orders that carry no stamped CDN url. Fall back to parsing a url the BE stamped
-// on the order (CDNFromOrder). base and account may be "".
-func ResolveCDN(order BeOrder, base, account string) *CDNContext {
-	if origin := CDNOriginFromBase(base); origin != "" && account != "" {
+// ResolveCDN resolves the CDN origin + account for an order. A url the BE stamped on the order wins
+// (CDNFromOrder): it carries the account slug the BE really used. An order without one, such as a
+// failed order, falls back to the env's CDN host + the account (the config profile), so its links
+// still resolve. account may be "".
+func ResolveCDN(order BeOrder, env config.Env, account string) *CDNContext {
+	if cdn := CDNFromOrder(order); cdn != nil {
+		return cdn
+	}
+	if origin := cdnOrigin(env); origin != "" && account != "" {
 		return &CDNContext{Origin: origin, Account: account}
 	}
-	return CDNFromOrder(order)
+	return nil
 }
 
 // firstString is the first non-empty string among order-entity keys.
@@ -98,7 +98,7 @@ func SummaryURLFor(auth map[string]any, cdn *CDNContext) string {
 // fails (a failed medicalAuthorizations lookup just yields no summary link). account may be "".
 func OrderDocuments(ctx context.Context, c Client, order BeOrder, orderUID, account string) []OrderDocument {
 	docs := []OrderDocument{}
-	cdn := ResolveCDN(order, c.Base(), account)
+	cdn := ResolveCDN(order, c.Env(), account)
 
 	// 1) auth-screenshot PDF — hasAuthScreenshot is the BE's existence signal. Prefer the url the
 	//    BE stamped, else construct the deterministic CDN path so the link still resolves when the

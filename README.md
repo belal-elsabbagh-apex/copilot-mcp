@@ -203,7 +203,7 @@ Add an `apex` block to enable `orchestrator: "apex"`:
   "apiUrl": "https://orchestrator.apexmedicalai.com",
   "username": "…", "password": "…",
   "folderByEnv": { "prod": "Authorization", "pre_prod": "Authorization Test" },
-  "serverUrlByEnv": { "pre_prod": "https://pre-prod-be-batch.ehrcopilotbe.com" },
+  "serverUrlByEnv": { "pre_prod": "https://pre-prod-be-batch-internal.ehrcopilotbe.com" },
   "queueUrl": "https://sqs.…"
 }
 ```

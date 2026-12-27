@@ -3,8 +3,8 @@
   "copilot": {
     "sessionCache": true,
     "support": {
-      "prod": { "be": "https://prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://copilot.apexmedical.ai" },
-      "pre_prod": { "be": "https://pre-prod-be-batch.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://pre-prod-copilot.apexmedicalai.com" }
+      "prod": { "be": "https://prod-be-batch-internal.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://copilot.apexmedical.ai" },
+      "pre_prod": { "be": "https://pre-prod-be-batch-internal.ehrcopilotbe.com", "email": "<support account email>", "fe": "https://pre-prod-copilot.apexmedicalai.com" }
     },
     "profiles": {
       "ossm": { "prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" }, "pre_prod": { "clinicUid": "00000000-0000-0000-0000-000000000000" } },
@@ -21,14 +21,14 @@
     "folderIdByEnv": { "prod": "231517", "pre_prod": "434039" },
     "queueUrl": "<queue url used in SpecificContent>",
     "addQueueItemPath": "/odata/Queues/UiPathODataSvc.AddQueueItem",
-    "serverUrlByEnv": { "prod": "https://prod-be-batch.ehrcopilotbe.com", "pre_prod": "https://pre-prod-be-batch.ehrcopilotbe.com" }
+    "serverUrlByEnv": { "prod": "https://prod-be-batch-internal.ehrcopilotbe.com", "pre_prod": "https://pre-prod-be-batch-internal.ehrcopilotbe.com" }
   },
   "apex": {
     "apiUrl": "https://orchestrator.apexmedicalai.com",
     "username": "<your own Apex login>",
     "password": "<your Apex password>",
     "folderByEnv": { "prod": "Authorization", "pre_prod": "Authorization Test" },
-    "serverUrlByEnv": { "pre_prod": "https://pre-prod-be-batch.ehrcopilotbe.com" },
+    "serverUrlByEnv": { "pre_prod": "https://pre-prod-be-batch-internal.ehrcopilotbe.com" },
     "queueUrl": "<SQS queue url used in the pre-prod SpecificContent>"
   },
   "feedback": { "enabled": true, "repositoryUrl": "https://github.com/belal-elsabbagh-apex/copilot-mcp" }
