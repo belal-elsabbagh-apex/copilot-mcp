@@ -34,10 +34,10 @@ func TestResolveCDN(t *testing.T) {
 	}{
 		"stamped url wins over the profile name": {stamped, config.Prod, "ossm", kafri},
 		"stamped url without env or account":     {stamped, "", "", kafri},
-		"unstamped prod order":                   {BeOrder{}, config.Prod, "ossm", prodCDN},
+		"unstamped prod order":                   {BeOrder{}, config.Prod, "ossm", nil},
 		"unstamped pre-prod order":               {BeOrder{}, config.PreProd, "ossm", &CDNContext{Origin: "https://cdn.pre-prod.ehrcopilotbe.com", Account: "ossm"}},
 		"untagged client":                        {BeOrder{}, "", "ossm", nil},
-		"no account":                             {BeOrder{}, config.Prod, "", nil},
+		"no account":                             {BeOrder{}, config.PreProd, "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := ResolveCDN(c.order, c.env, c.account); !reflect.DeepEqual(got, c.want) {

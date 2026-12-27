@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [5.0.3] - 2026-12-27
+
+### Fixed
+
+- `get_order` no longer guesses a document link for a prod order that carries no url from Copilot. 5.0.2 built one from
+  the profile name, but prod folders are named differently (`chccc-bucket`, `hassankafri`), so it would have been broken.
+
 ## [5.0.2] - 2026-12-27
 
 5.0.1 was tagged but never published: its package check gave up on the server after 2 seconds.
