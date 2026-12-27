@@ -43,28 +43,21 @@ func CDNFromOrder(order BeOrder) *CDNContext {
 	return nil
 }
 
-// cdnOrigin is the CloudFront origin documents live under in env; "" for an untagged client. It is
-// keyed by env and not derived from the BE host: the private BE hosts share no name with the CDN.
-func cdnOrigin(env config.Env) string {
-	switch env {
-	case config.Prod:
-		return "https://cdn.prod.ehrcopilotbe.com"
-	case config.PreProd:
-		return "https://cdn.pre-prod.ehrcopilotbe.com"
-	}
-	return ""
-}
+// preProdCDN is the CloudFront origin pre-prod documents live under. It is fixed and not derived from
+// the BE host: the private BE hosts share no name with the CDN.
+const preProdCDN = "https://cdn.pre-prod.ehrcopilotbe.com"
 
 // ResolveCDN resolves the CDN origin + account for an order. A url the BE stamped on the order wins
-// (CDNFromOrder): it carries the account slug the BE really used. An order without one, such as a
-// failed order, falls back to the env's CDN host + the account (the config profile), so its links
-// still resolve. account may be "".
+// (CDNFromOrder): it carries the account slug the BE really used. A pre-prod order without one, such
+// as a failed order, falls back to the pre-prod CDN + the account (the config profile). A prod order
+// gets no fallback: prod slugs differ from the profile names (chccc-bucket, hassankafri), so a
+// guessed link would be broken. account may be "".
 func ResolveCDN(order BeOrder, env config.Env, account string) *CDNContext {
 	if cdn := CDNFromOrder(order); cdn != nil {
 		return cdn
 	}
-	if origin := cdnOrigin(env); origin != "" && account != "" {
-		return &CDNContext{Origin: origin, Account: account}
+	if env == config.PreProd && account != "" {
+		return &CDNContext{Origin: preProdCDN, Account: account}
 	}
 	return nil
 }
