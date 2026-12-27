@@ -11,8 +11,28 @@ PLATFORMS=(linux-amd64 darwin-arm64 windows-amd64)
 # this machine; the tarball check below covers the rest.
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'
 # Stdin must stay open past the response: the SDK stops reading on EOF and can exit before it has
-# answered, so the sleep holds the pipe, then closing it is what tells the server to exit.
-out="$({ printf '%s\n' "${init}"; sleep 2; } | timeout 20 node bin/copilot-mcp.js)"
+# answered. So ask holds the pipe until the answer is there, never for a fixed time (a CI runner took
+# longer than a 2 s hold); closing it is what tells the server to exit.
+work="$(mktemp -d)"
+server_pid=""
+trap '[ -z "${server_pid}" ] || kill "${server_pid}" 2>/dev/null; rm -rf "${work}"' EXIT
+hold_until_answer() {
+	printf '%s\n' "${init}"
+	for _ in $(seq "$(($1 * 10))"); do
+		[ -s "${work}/answer" ] && return
+		sleep 0.1
+	done
+}
+# ask <seconds> <command...>: prints what the server wrote to stdout.
+ask() {
+	local limit="$1" start="${SECONDS}"
+	shift
+	: >"${work}/answer"
+	hold_until_answer "${limit}" | timeout "$((limit + 10))" "$@" >"${work}/answer"
+	echo "verify_package: ${1} ran for $((SECONDS - start)) s" >&2
+	cat "${work}/answer"
+}
+out="$(ask 30 node bin/copilot-mcp.js)"
 name="$(printf '%s' "${out}" | jq -r '.result.serverInfo.name // empty')"
 [ "${name}" = "copilot" ] || { echo "FAIL: initialize gave serverInfo.name='${name}'; output: ${out:0:400}" >&2; exit 1; }
 # stdout must be nothing but JSON-RPC: one parseable line.
@@ -30,17 +50,14 @@ unexpected="$(grep -vxE 'bin/copilot-mcp\.js|dist/[a-z0-9]+-[a-z0-9]+/copilot-mc
 
 # The shipped path: users run `npx -y <release asset URL>`. Serve the packed tarball over HTTP and
 # cold-install it (fresh npm cache) exactly that way.
-work="$(mktemp -d)"
-server_pid=""
-trap '[ -z "${server_pid}" ] || kill "${server_pid}" 2>/dev/null; rm -rf "${work}"' EXIT
 npm pack --pack-destination "${work}" >/dev/null 2>&1
 cp "${work}"/*.tgz "${work}/copilot-mcp.tgz"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 python3 -m http.server "${port}" --bind 127.0.0.1 --directory "${work}" >/dev/null 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do curl -fs -o /dev/null "http://127.0.0.1:${port}/copilot-mcp.tgz" && break; sleep 0.1; done
-# Longer hold than above: the cold install runs before the server ever sees stdin.
-url_out="$({ printf '%s\n' "${init}"; sleep 8; } | npm_config_cache="${work}/npm-cache" timeout 120 npx -y "http://127.0.0.1:${port}/copilot-mcp.tgz")"
+# A longer limit than above: the cold install runs before the server ever sees stdin.
+url_out="$(npm_config_cache="${work}/npm-cache" ask 120 npx -y "http://127.0.0.1:${port}/copilot-mcp.tgz")"
 url_name="$(printf '%s' "${url_out}" | jq -r '.result.serverInfo.name // empty')"
 [ "${url_name}" = "copilot" ] || { echo "FAIL: npx URL install gave serverInfo.name='${url_name}'; output: ${url_out:0:400}" >&2; exit 1; }
 echo "verify_package: npx URL install ok ($(du -h "${work}/copilot-mcp.tgz" | cut -f1) tarball)" >&2

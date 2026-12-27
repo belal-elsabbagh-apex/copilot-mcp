@@ -6,7 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-## [5.0.1] - 2026-12-27
+## [5.0.2] - 2026-12-27
+
+5.0.1 was tagged but never published: its package check gave up on the server after 2 seconds.
 
 ### Changed
 
