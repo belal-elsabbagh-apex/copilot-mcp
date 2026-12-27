@@ -23,26 +23,27 @@ func TestCDNFromOrderParsesOriginAndAccount(t *testing.T) {
 	}
 }
 
-func TestCDNOriginFromBaseSwapsBeForCDN(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://be.prod.ehrcopilotbe.com":     "https://cdn.prod.ehrcopilotbe.com",
-		"https://be.pre-prod.ehrcopilotbe.com": "https://cdn.pre-prod.ehrcopilotbe.com",
-		"https://api.example.com":              "",
-		"not a url":                            "",
+func TestResolveCDN(t *testing.T) {
+	stamped := BeOrder{"authScreenshotFileUrl": "https://cdn.prod.ehrcopilotbe.com/kafri/orders/x/screenshots/authScreen.pdf"}
+	kafri := &CDNContext{Origin: "https://cdn.prod.ehrcopilotbe.com", Account: "kafri"}
+	for name, c := range map[string]struct {
+		order   BeOrder
+		env     config.Env
+		account string
+		want    *CDNContext
+	}{
+		"stamped url wins over the profile name": {stamped, config.Prod, "ossm", kafri},
+		"stamped url without env or account":     {stamped, "", "", kafri},
+		"unstamped prod order":                   {BeOrder{}, config.Prod, "ossm", prodCDN},
+		"unstamped pre-prod order":               {BeOrder{}, config.PreProd, "ossm", &CDNContext{Origin: "https://cdn.pre-prod.ehrcopilotbe.com", Account: "ossm"}},
+		"untagged client":                        {BeOrder{}, "", "ossm", nil},
+		"no account":                             {BeOrder{}, config.Prod, "", nil},
 	} {
-		if got := CDNOriginFromBase(in); got != want {
-			t.Errorf("CDNOriginFromBase(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestResolveCDNPrefersTheDeterministicPairing(t *testing.T) {
-	if got := ResolveCDN(BeOrder{}, "https://be.prod.ehrcopilotbe.com", "ossm"); !reflect.DeepEqual(got, prodCDN) {
-		t.Errorf("got %+v", got)
-	}
-	o := BeOrder{"authScreenshotFileUrl": "https://cdn.prod.ehrcopilotbe.com/kafri/orders/x/screenshots/authScreen.pdf"}
-	if got := ResolveCDN(o, "", ""); got == nil || got.Account != "kafri" {
-		t.Errorf("fallback: got %+v", got)
+		t.Run(name, func(t *testing.T) {
+			if got := ResolveCDN(c.order, c.env, c.account); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
 	}
 }
 
@@ -73,7 +74,6 @@ func docsClient(listing Response) *fakeClient {
 }
 
 func TestOrderDocumentsBuildsScreenshotAndSummaryLinks(t *testing.T) {
-	// base is stub.invalid (not a be. host) so the CDN comes from the stamped order url.
 	o := BeOrder{"hasAuthScreenshot": true, "authScreenshotFileUrl": "https://cdn.prod.ehrcopilotbe.com/ossm/orders/u1/screenshots/authScreen.pdf"}
 	f := docsClient(Response{Status: 200, Data: map[string]any{"data": []any{map[string]any{"uid": "m1"}, "junk", map[string]any{}}}})
 	got := OrderDocuments(t.Context(), f, o, "u1", "")

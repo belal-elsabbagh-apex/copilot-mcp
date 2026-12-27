@@ -14,7 +14,7 @@ was not seen.
 | | |
 |---|---|
 | Method / path | `GET /api/v1/orders/{orderUid}/audit` |
-| Hosts | UI: `https://copilot.apexmedical.ai`. Backend direct: `https://prod-be-batch.ehrcopilotbe.com` |
+| Hosts | UI: `https://copilot.apexmedical.ai`. Backend direct: `https://prod-be-batch-internal.ehrcopilotbe.com` (Apex VPN only) |
 | Auth (backend direct) | `authcode: <clinic-scoped JWT>`, the same token `POST /orders/filter` takes. The UI sends it from the browser session (the HAR export strips credentials) |
 | Read-only | yes |
 
@@ -126,6 +126,6 @@ display text, not nulls.
 ```bash
 # token from copilot-mcp get_login_token {profile, env:"prod"}; never echo it
 curl -s -H "authcode: $TOK" \
-  "https://prod-be-batch.ehrcopilotbe.com/api/v1/orders/<orderUid>/audit?limit=100&order=asc" \
+  "https://prod-be-batch-internal.ehrcopilotbe.com/api/v1/orders/<orderUid>/audit?limit=100&order=asc" \
 | jq -r '.items[] | [.timestamp, .source, .action, .actor.displayName, .text] | @tsv'
 ```

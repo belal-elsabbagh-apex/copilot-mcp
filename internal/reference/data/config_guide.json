@@ -16,12 +16,12 @@
     "copilot": {
       "support": {
         "prod": {
-          "be": "https://prod-be-batch.ehrcopilotbe.com",
+          "be": "https://prod-be-batch-internal.ehrcopilotbe.com",
           "email": "<ASK-USER: prod support-account email>",
           "fe": "https://copilot.apexmedical.ai"
         },
         "pre_prod": {
-          "be": "https://pre-prod-be-batch.ehrcopilotbe.com",
+          "be": "https://pre-prod-be-batch-internal.ehrcopilotbe.com",
           "email": "<ASK-USER: pre-prod support-account email>",
           "fe": "https://pre-prod-copilot.apexmedicalai.com"
         }
@@ -59,7 +59,7 @@
         "pre_prod": "Authorization Test"
       },
       "serverUrlByEnv": {
-        "pre_prod": "https://pre-prod-be-batch.ehrcopilotbe.com"
+        "pre_prod": "https://pre-prod-be-batch-internal.ehrcopilotbe.com"
       },
       "queueUrl": "<ASK-USER: the SQS queue URL carried by BE-built Apex items (specific_content.queueUrl)>"
     }

@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [5.0.1] - 2026-12-27
+
+### Changed
+
+- The config template (`get_config_guide`), the example config and the README use the private Copilot BE hosts:
+  `prod-be-batch-internal`, `pre-prod-be-batch-internal` (`prod-be-internal` and `pre-prod-copilotbeinternal` serve the
+  same backends). They answer only on the Apex VPN.
+
+### Fixed
+
+- Document links on `get_order` no longer depend on the BE host name, so pre-prod orders keep them on the private hosts.
+  The url Copilot stamped on the order wins; an order without one uses the env's CDN host, now in prod too.
+
+### Upgrading
+
+- **Change your own config before 2026-12-28 20:00 Cairo time.** The public hosts (`be.prod`, `prod-be-batch`,
+  `be.pre-prod`, `pre-prod-be-batch`, all under `ehrcopilotbe.com`) are deleted then. Set `copilot.support.<env>.be` and
+  every `serverUrlByEnv` to the `-internal` hosts; the server picks the edit up on the next call.
+
 ## [5.0.0] - 2026-12-22
 
 ### Changed
